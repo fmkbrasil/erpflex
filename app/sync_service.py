@@ -1284,7 +1284,26 @@ def _wallet_name_from_cache(db, company_id: int, bank_id: str, wallet_id: str) -
 
 def _financial(db, company_id: int, kind: str, record: dict, raw_id: int):
     module = "receber" if kind == "RECEBER" else "pagar" if kind == "PAGAR" else "despesas"
-    eid = str(deep_find(record, ("id", "id_titulo", "id_receita", "id_despesa", "documento", "numero")) or external_id(module, record))
+    # Reconciliações de títulos antigos consultam o endpoint individual. O detalhe
+    # pode retornar um identificador diferente do usado originalmente na listagem;
+    # preservamos a chave local para atualizar o mesmo título, sem duplicá-lo.
+    eid_override = text(record.get("__sync_erpflex_id_override")) if isinstance(record, dict) else ""
+    eid = str(eid_override or deep_find(record, ("id", "id_titulo", "id_receita", "id_despesa", "documento", "numero")) or external_id(module, record))
+    if kind == "PAGAR" and isinstance(record, dict):
+        split_base = text(record.get("__payable_split_base_id")).strip()
+        if split_base and split_base != eid:
+            # Registro legado consolidado (ex.: documento R$ 4.000) não pode
+            # continuar compondo o BI depois que as parcelas reais foram localizadas.
+            stale = db.scalar(select(FinancialTitle).where(
+                FinancialTitle.company_id == company_id,
+                FinancialTitle.kind == "PAGAR",
+                FinancialTitle.erpflex_id == split_base,
+            ).limit(1))
+            if stale:
+                stale.value = 0.0
+                stale.paid_value = 0.0
+                stale.status = "SUBSTITUIDO_POR_PARCELAS"
+
     row = db.scalar(select(FinancialTitle).where(
         FinancialTitle.company_id == company_id, FinancialTitle.kind == kind, FinancialTitle.erpflex_id == eid
     ).limit(1))
@@ -1369,7 +1388,8 @@ def _save_erp_records(run_id: int, module: str, records: list[dict]):
         db.commit()
         for idx, record in enumerate(records, 1):
             try:
-                raw, inserted = _raw_upsert(db, company_id, "ERPFLEX", module, record)
+                raw_override = text(record.get("__sync_erpflex_id_override")) if isinstance(record, dict) else ""
+                raw, inserted = _raw_upsert(db, company_id, "ERPFLEX", module, record, raw_override or None)
                 if module == "products":
                     _erp_product(db, company_id, record)
                 elif module == "clientes":
@@ -1426,6 +1446,292 @@ def _save_erp_records(run_id: int, module: str, records: list[dict]):
             progress.heartbeat_at = datetime.utcnow()
             progress.stage_updated_at = datetime.utcnow()
         db.commit()
+
+
+def _payable_installment_rows(record: dict) -> list[dict]:
+    """Extrai parcelas reais de um título/compra sem confundir itens de produto.
+
+    O ERPFlex pode devolver o contas a pagar em duas formas: uma linha por
+    parcela ou um cabeçalho com a grade de pagamento aninhada. Esta rotina
+    procura somente listas com sinais financeiros (parcela/vencimento/valor/
+    saldo/baixa) e rejeita listas com perfil de itens fiscais/produtos.
+    """
+    candidates: list[tuple[int, list[dict]]] = []
+
+    due_names = ("vencimento", "data_vencimento", "dt_vencimento", "dataVencimento", "dtVencimento", "data_vcto", "dt_vcto")
+    value_names = ("valor", "valor_parcela", "valor_titulo", "valor_total", "total")
+    installment_names = ("parcela", "numero_parcela", "nr_parcela", "num_parcela", "sequencia", "seq")
+
+    def walk(node, path: str = ""):
+        if isinstance(node, dict):
+            for key, child in node.items():
+                lk = key_norm(key)
+                child_path = f"{path}.{lk}" if path else lk
+                if isinstance(child, list):
+                    rows = [x for x in child if isinstance(x, dict)]
+                    if rows:
+                        score = 0
+                        path_financial = any(k in lk for k in ("parcela", "pagamento", "pagto", "finance", "vencimento", "titulo", "duplicata"))
+                        if path_financial:
+                            score += 20
+                        sample = rows[:8]
+                        valid_due = 0
+                        valid_value = 0
+                        installment_hits = 0
+                        product_hits = 0
+                        for row in sample:
+                            if normalize_date(deep_find(row, due_names)):
+                                valid_due += 1
+                            if deep_find(row, value_names) not in (None, ""):
+                                valid_value += 1
+                            if deep_find(row, installment_names) not in (None, ""):
+                                installment_hits += 1
+                            keys = " ".join(key_norm(k) for k in row.keys())
+                            if any(k in keys for k in ("ncm", "cfop", "produto", "cprod", "xprod", "quantidade", "qcom")):
+                                product_hits += 1
+                        score += valid_due * 5 + valid_value * 3 + installment_hits * 2
+                        score -= product_hits * 8
+                        if valid_due and valid_value and score >= 10:
+                            candidates.append((score + min(len(rows), 10), rows))
+                walk(child, child_path)
+        elif isinstance(node, list):
+            for child in node[:80]:
+                walk(child, path)
+
+    walk(record)
+    if not candidates:
+        return []
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    return candidates[0][1]
+
+
+def _payable_document(record: dict) -> str:
+    return text(deep_find(record, ("documento", "numero_documento", "titulo", "numero"))).strip()
+
+
+def _payable_installment_no(record: dict) -> str:
+    return text(deep_find(record, ("parcela", "numero_parcela", "nr_parcela", "num_parcela", "sequencia", "seq"))).strip()
+
+
+def _payable_base_id(record: dict) -> str:
+    return text(deep_find(record, ("id", "id_titulo", "id_despesa"))).strip() or _payable_document(record) or external_id("pagar", record)
+
+
+def _payable_composite_id(record: dict, base_id: str | None = None) -> str:
+    base = text(base_id or _payable_base_id(record)).strip() or "PAGAR"
+    parcela = _payable_installment_no(record)
+    due = normalize_date(deep_find(record, ("vencimento", "data_vencimento", "dt_vencimento", "dataVencimento", "dtVencimento", "data_vcto", "dt_vcto"))) or "SEM-VENC"
+    value = fnum(deep_find(record, ("valor", "valor_parcela", "valor_titulo", "valor_total", "total")))
+    suffix = f"P{parcela}" if parcela else f"D{due}-V{value:.2f}"
+    return f"{base}::PARC::{suffix}"[:120]
+
+
+def _purchase_payment_rows_from_cache(db, company_id: int, record: dict) -> tuple[list[dict], dict]:
+    """Tenta obter a grade de parcelas do detalhe da compra já sincronizado.
+
+    É um fallback para casos em que /baixadespesa devolve o documento consolidado,
+    enquanto a compra guarda a grade Pagamento (parcela, vencimento, valor e saldo).
+    """
+    nfe = text(deep_find(record, ("nfe", "nf_e", "numero_nfe", "numero_nf", "nota_fiscal"))).strip()
+    document = _payable_document(record)
+    supplier = _partner(db, company_id, "supplier", record)
+    conds = [PurchaseInvoice.company_id == company_id]
+    options = []
+    if nfe:
+        options.append(PurchaseInvoice.number == nfe)
+    if supplier and supplier.id:
+        options.append(PurchaseInvoice.supplier_id == supplier.id)
+    if not options:
+        return [], {}
+    stmt = select(PurchaseInvoice).where(*conds)
+    if nfe:
+        stmt = stmt.where(PurchaseInvoice.number == nfe)
+    elif supplier:
+        stmt = stmt.where(PurchaseInvoice.supplier_id == supplier.id)
+    rows = db.scalars(stmt.order_by(PurchaseInvoice.id.desc()).limit(12)).all()
+    parent_value = fnum(deep_find(record, ("valor", "valor_titulo", "valor_total", "total")))
+    scored = []
+    parent_issue = normalize_date(deep_find(record, ("emissao", "data_emissao", "data_lancamento", "dt_lancamento")))
+    for inv in rows:
+        if not inv.erpflex_raw_id:
+            continue
+        raw = db.get(RawRecord, inv.erpflex_raw_id)
+        if not raw:
+            continue
+        try:
+            payload = json.loads(raw.payload_json or "{}")
+        except Exception:
+            continue
+        installments = _payable_installment_rows(payload)
+        if not installments:
+            continue
+        total = sum(fnum(deep_find(x, ("valor", "valor_parcela", "valor_titulo", "valor_total", "total"))) for x in installments)
+        score = 0
+        if nfe and text(inv.number).strip() == nfe:
+            score += 40
+        if supplier and inv.supplier_id == supplier.id:
+            score += 10
+        if parent_value > 0 and abs(total - parent_value) <= max(0.02, parent_value * 0.001):
+            score += 30
+        if parent_issue and inv.issue_date and str(inv.issue_date)[:10] == str(parent_issue)[:10]:
+            score += 15
+        if len(installments) > 1:
+            score += 5
+        scored.append((score, installments, inv))
+    if not scored:
+        return [], {}
+    scored.sort(key=lambda x: x[0], reverse=True)
+    best = scored[0]
+    # Sem NF-e exata, não arrisca associar uma grade de outra compra do mesmo
+    # fornecedor/valor. Exige vencedor único quando a evidência é só indireta.
+    if best[0] < 20 or (not nfe and len(scored) > 1 and scored[1][0] == best[0]):
+        return [], {}
+    inv = best[2]
+    return best[1], {
+        "purchase_issue_date": inv.issue_date or "",
+        "purchase_nfe": inv.number or nfe,
+        "purchase_id": inv.id,
+        "document": document,
+    }
+
+
+def _prepare_payable_records(company_id: int, records: list[dict]) -> list[dict]:
+    """Normaliza Contas a Pagar no nível da parcela, como a tela do ERPFlex.
+
+    1) expande grades aninhadas de pagamento;
+    2) usa a grade da compra já sincronizada quando o financeiro vier consolidado;
+    3) diferencia linhas planas repetidas do mesmo título por parcela/vencimento.
+    """
+    expanded: list[dict] = []
+    source_rows = [r for r in (records or []) if isinstance(r, dict)]
+    source_base_counts: dict[str, int] = {}
+    for r in source_rows:
+        base = _payable_base_id(r)
+        source_base_counts[base] = source_base_counts.get(base, 0) + 1
+
+    with SessionLocal() as db:
+        for original in source_rows:
+            parent = dict(original)
+            base_id = _payable_base_id(parent)
+            document = _payable_document(parent)
+            installments = _payable_installment_rows(parent)
+            purchase_meta: dict = {}
+            source = "financeiro"
+            # Se o endpoint já devolveu várias linhas para o mesmo ID/documento,
+            # elas próprias são as parcelas: não tenta substituí-las por outra grade.
+            if not installments and source_base_counts.get(base_id, 0) <= 1 and not _payable_installment_no(parent):
+                installments, purchase_meta = _purchase_payment_rows_from_cache(db, company_id, parent)
+                if installments:
+                    source = "compra"
+            if installments:
+                for child in installments:
+                    merged = dict(parent)
+                    # A parcela é a fonte do vencimento/valor/baixa/saldo.
+                    for k, v in child.items():
+                        merged[k] = v
+                    if document:
+                        merged["documento"] = document
+                    if purchase_meta.get("purchase_issue_date") and not deep_find(merged, ("emissao", "data_emissao", "data_lancamento")):
+                        merged["data_emissao"] = purchase_meta["purchase_issue_date"]
+                    if purchase_meta.get("purchase_nfe"):
+                        merged.setdefault("nfe", purchase_meta["purchase_nfe"])
+                    merged["__payable_split_base_id"] = base_id
+                    merged["__payable_installment_source"] = source
+                    merged["__sync_erpflex_id_override"] = _payable_composite_id(merged, base_id)
+                    expanded.append(merged)
+            else:
+                expanded.append(parent)
+
+    # Se a API já retorna uma linha por parcela mas repete o mesmo ID/documento,
+    # diferencia as linhas para que uma não sobrescreva a outra.
+    key_counts: dict[str, int] = {}
+    for rec in expanded:
+        if rec.get("__sync_erpflex_id_override"):
+            continue
+        key = _payable_base_id(rec)
+        key_counts[key] = key_counts.get(key, 0) + 1
+    for rec in expanded:
+        if rec.get("__sync_erpflex_id_override"):
+            continue
+        base = _payable_base_id(rec)
+        if key_counts.get(base, 0) > 1 or _payable_installment_no(rec):
+            rec["__sync_erpflex_id_override"] = _payable_composite_id(rec, base)
+            rec["__payable_split_base_id"] = base
+            rec["__payable_installment_source"] = "financeiro_linhas"
+    return expanded
+
+
+def _merge_financial_records(records: list[dict], extra: list[dict], module: str = "receber") -> list[dict]:
+    """Mescla snapshots do mesmo título dando prioridade ao registro mais recente.
+
+    A API financeira é paginada por posição e um título pode aparecer tanto na
+    borda recente quanto na janela de reconciliação. Não devemos gravá-lo duas
+    vezes nem perder a baixa encontrada no segundo snapshot.
+    """
+    merged: dict[str, dict] = {}
+    order: list[str] = []
+    for rec in list(records or []) + list(extra or []):
+        if not isinstance(rec, dict):
+            continue
+        override = text(rec.get("__sync_erpflex_id_override"))
+        if module == "pagar":
+            base = _payable_base_id(rec)
+            # Snapshot de parcela precisa manter identidade própria mesmo quando o
+            # documento/ID de origem se repete em várias parcelas.
+            has_installment_signal = bool(_payable_installment_no(rec) or normalize_date(deep_find(rec, ("vencimento", "data_vencimento", "dt_vencimento"))))
+            key = override or (_payable_composite_id(rec, base) if has_installment_signal else str(external_id("pagar", rec) or "").strip()) or payload_hash(rec)
+        else:
+            key = override or str(external_id(module, rec) or "").strip() or payload_hash(rec)
+        if key not in merged:
+            merged[key] = dict(rec)
+            order.append(key)
+        else:
+            base = merged[key]
+            base.update(rec)
+            merged[key] = base
+    return [merged[k] for k in order]
+
+
+def _open_receivable_reconcile_candidates(company_id: int, limit: int = 60) -> tuple[list[dict], int]:
+    """Seleciona de forma rotativa títulos locais ainda abertos para consulta individual.
+
+    A janela por vencimento corrige a maioria das baixas recentes em lote. Esta
+    segunda camada captura exceções antigas (títulos vencidos há meses mas pagos
+    agora) sem consultar milhares de detalhes em toda execução. O cursor usa o ID
+    local e não requer alteração de schema.
+    """
+    limit = max(1, min(250, int(limit or 60)))
+    cursor = _get_sync_cursor(company_id, "receber_reconcile")
+    after_id = int(cursor.get("next_offset") or 0)
+    today = date.today().isoformat()
+
+    def fetch(after: int):
+        with SessionLocal() as db:
+            stmt = select(
+                FinancialTitle.id, FinancialTitle.erpflex_id, FinancialTitle.document, FinancialTitle.due_date
+            ).where(
+                FinancialTitle.company_id == company_id,
+                FinancialTitle.kind == "RECEBER",
+                (func.coalesce(FinancialTitle.value, 0.0) - func.coalesce(FinancialTitle.paid_value, 0.0)) > 0.005,
+                FinancialTitle.id > after,
+                or_(FinancialTitle.due_date.is_(None), FinancialTitle.due_date <= today),
+            ).order_by(FinancialTitle.id.asc()).limit(limit)
+            return list(db.execute(stmt).all())
+
+    rows = fetch(after_id)
+    if not rows and after_id:
+        rows = fetch(0)
+    out = [{"id": int(r.id), "erpflex_id": text(r.erpflex_id), "document": text(r.document)} for r in rows]
+    return out, (int(rows[-1].id) if rows else after_id)
+
+
+def _save_receivable_reconcile_cursor(company_id: int, last_local_id: int, http_calls: int = 0):
+    _save_sync_cursor(company_id, "receber_reconcile", {
+        "initialized": True,
+        "next_offset": int(last_local_id or 0),
+        "last_http_requests": int(http_calls or 0),
+        "coverage_complete": False,
+    })
 
 
 def _run_erp(run_id: int, module: str, params: dict):
@@ -1570,6 +1876,69 @@ def _run_erp(run_id: int, module: str, params: dict):
                         "receber", limit, None if recent else int(params.get("start_pos") or 1),
                         first_invalid=cursor.get("first_invalid") if cursor.get("initialized") else None,
                     )
+
+                    # V1.3.89: títulos já existentes podem ser baixados muito depois
+                    # de terem saído da borda recente da paginação. Relemos uma janela
+                    # móvel por VENCIMENTO para capturar essas alterações em lote.
+                    # Isso corrige, por exemplo, títulos de novembro baixados dias
+                    # depois sem exigir centenas de chamadas individuais.
+                    refresh_days_back = max(7, min(120, int(params.get("receivable_refresh_days") or 45)))
+                    refresh_days_forward = max(0, min(60, int(params.get("receivable_refresh_forward_days") or 15)))
+                    refresh_blocks = max(50, min(350, int(params.get("receivable_refresh_blocks") or 250)))
+                    refresh_start = (date.today() - timedelta(days=refresh_days_back)).isoformat()
+                    refresh_end = (date.today() + timedelta(days=refresh_days_forward)).isoformat()
+                    try:
+                        overlap, overlap_meta = client.finance_period(
+                            "receber", refresh_start, refresh_end, refresh_blocks,
+                            first_invalid=cursor.get("first_invalid") if cursor.get("initialized") else None,
+                            page_hint=None,
+                        )
+                        records = _merge_financial_records(records, overlap)
+                        _progress(
+                            f"Contas a receber · reconciliando vencimentos {refresh_start}→{refresh_end} · "
+                            f"{len(overlap)} título(s) relido(s)"
+                        )
+                    except Exception as e:
+                        # A reconciliação complementar não deve derrubar a sincronização
+                        # principal. O ciclo individual abaixo ainda corrige exceções.
+                        with SessionLocal() as edb:
+                            erun = edb.get(SyncRun, run_id)
+                            if erun:
+                                erun.message = (erun.message or "") + f"\nReconciliação por vencimento não concluída: {e}"
+                                edb.commit()
+
+                    # Segunda camada: títulos locais antigos ainda abertos são revisados
+                    # em rodízio pelo endpoint individual. Assim uma baixa de título
+                    # muito antigo também converge, sem consultar toda a carteira a cada ciclo.
+                    reconcile_limit = max(10, min(250, int(params.get("receivable_detail_reconcile_limit") or 60)))
+                    candidates, reconcile_last_id = _open_receivable_reconcile_candidates(company_id, reconcile_limit)
+                    detailed = []
+                    detail_calls = 0
+                    for idx, candidate in enumerate(candidates, 1):
+                        ids_to_try = []
+                        for candidate_id in (candidate.get("erpflex_id"), candidate.get("document")):
+                            cid = text(candidate_id).strip()
+                            if cid and cid not in ids_to_try:
+                                ids_to_try.append(cid)
+                        detail = None
+                        for candidate_id in ids_to_try:
+                            try:
+                                detail_calls += 1
+                                detail = client.receivable_title_detail(candidate_id)
+                            except Exception:
+                                detail = None
+                            if isinstance(detail, dict) and detail:
+                                break
+                        if isinstance(detail, dict) and detail:
+                            merged_detail = dict(detail)
+                            merged_detail["__sync_erpflex_id_override"] = candidate.get("erpflex_id") or candidate.get("document")
+                            detailed.append(merged_detail)
+                        if idx == 1 or idx % 20 == 0 or idx == len(candidates):
+                            _progress(f"Contas a receber · revisando baixas antigas {idx}/{len(candidates)}")
+                    if detailed:
+                        records = _merge_financial_records(records, detailed)
+                    _save_receivable_reconcile_cursor(company_id, reconcile_last_id, detail_calls)
+
                 # V1.3.82: atualiza junto o catálogo real de bancos/carteiras.
                 # Assim os IDs presentes nos títulos (ex.: 25325) são resolvidos
                 # antes da gravação e não viram grupos "Banco 25325" no BI.
@@ -1635,6 +2004,35 @@ def _run_erp(run_id: int, module: str, params: dict):
                         "pagar", limit, None if recent else int(params.get("start_pos") or 1),
                         first_invalid=cursor.get("first_invalid") if cursor.get("initialized") else None,
                     )
+                    # V1.3.90: mesma estratégia de reconciliação usada no Receber.
+                    # Títulos antigos podem ser baixados depois de sair da borda recente.
+                    refresh_days_back = max(15, min(240, int(params.get("payable_refresh_days") or 90)))
+                    refresh_days_forward = max(0, min(90, int(params.get("payable_refresh_forward_days") or 30)))
+                    refresh_blocks = max(50, min(450, int(params.get("payable_refresh_blocks") or 300)))
+                    refresh_start = (date.today() - timedelta(days=refresh_days_back)).isoformat()
+                    refresh_end = (date.today() + timedelta(days=refresh_days_forward)).isoformat()
+                    try:
+                        overlap, _ = client.finance_period(
+                            "pagar", refresh_start, refresh_end, refresh_blocks,
+                            first_invalid=cursor.get("first_invalid") if cursor.get("initialized") else None,
+                            page_hint=None,
+                        )
+                        records = _merge_financial_records(records, overlap, module="pagar")
+                        _progress(
+                            f"Contas a pagar · reconciliando vencimentos {refresh_start}→{refresh_end} · "
+                            f"{len(overlap)} título(s) relido(s)"
+                        )
+                    except Exception as e:
+                        with SessionLocal() as edb:
+                            erun = edb.get(SyncRun, run_id)
+                            if erun:
+                                erun.message = (erun.message or "") + f"\nReconciliação de Contas a Pagar não concluída: {e}"
+                                edb.commit()
+
+                # Contas a Pagar precisa ser persistido por PARCELA. A grade pode
+                # estar no próprio retorno financeiro ou no detalhe da compra.
+                records = _prepare_payable_records(company_id, records)
+                _progress(f"Contas a pagar · normalizando parcelas · {len(records)} parcela(s)")
             elif module == "compras":
                 if mode in {"period", "force_period"} and start_date and end_date:
                     records, cursor_meta = client.purchases_period(

@@ -118,7 +118,9 @@ def normalize_date(value: Any) -> str | None:
 
 
 FINANCIAL_PAID_DATE_FIELDS = (
-    "pagamento", "data_pagamento", "dt_pagamento", "baixa", "data_baixa", "dt_baixa",
+    # Campos explícitos de data têm prioridade. "pagamento" pode ser também
+    # uma lista/grade de parcelas no detalhe de compras do ERPFlex.
+    "data_baixa", "dt_baixa", "baixa", "data_pagamento", "dt_pagamento", "pagamento",
 )
 FINANCIAL_PAID_VALUE_FIELDS = (
     "valor_pago", "valor_baixado", "valor_recebido", "valor_baixa", "valor_da_baixa",
