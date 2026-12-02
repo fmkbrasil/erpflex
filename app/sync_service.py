@@ -1692,6 +1692,97 @@ def _merge_financial_records(records: list[dict], extra: list[dict], module: str
     return [merged[k] for k in order]
 
 
+def _finance_period_reconcile(client: ERPFlexClient, kind: str, start_date: str, end_date: str,
+                              max_blocks: int, first_invalid: int | None = None,
+                              *, max_single_day_blocks: int = 800, depth: int = 0) -> tuple[list[dict], dict]:
+    """Reconcilia um período financeiro sem abortar quando ele excede o limite por chamada.
+
+    O endpoint financeiro do ERPFlex é paginado por posição. Em carteiras maiores,
+    uma janela curta de vencimentos pode ocupar centenas de blocos. ``finance_period``
+    protege chamadas manuais com ``max_blocks`` e levanta erro quando a cobertura
+    estimada ultrapassa esse limite. Para a reconciliação automática, entretanto,
+    esse comportamento não deve interromper o ciclo: dividimos o intervalo de datas
+    em subperíodos até cada trecho caber no limite e depois mesclamos os títulos.
+
+    Se um único dia ainda ultrapassar o limite, ampliamos somente essa chamada até
+    ``max_single_day_blocks``. Isso evita exigir configuração manual e mantém um teto
+    explícito de segurança.
+    """
+    try:
+        return client.finance_period(
+            kind, start_date, end_date, max_blocks,
+            first_invalid=first_invalid,
+            page_hint=None,
+        )
+    except ConnectorError as exc:
+        message = str(exc or "")
+        if "período exige" not in message.lower() or "blocos" not in message.lower():
+            raise
+
+        try:
+            start = date.fromisoformat(str(start_date)[:10])
+            end = date.fromisoformat(str(end_date)[:10])
+        except Exception:
+            raise
+        if end < start:
+            start, end = end, start
+
+        # Intervalo de um único dia: não há como dividir por data. Extraímos a
+        # estimativa do erro e ampliamos apenas essa leitura, respeitando o teto.
+        if start >= end:
+            required = 0
+            digits_only = ""
+            tail = message.lower().split("período exige", 1)[-1]
+            for ch in tail:
+                if ch.isdigit():
+                    digits_only += ch
+                elif digits_only:
+                    break
+            if digits_only:
+                try:
+                    required = int(digits_only)
+                except Exception:
+                    required = 0
+            retry_limit = min(max_single_day_blocks, max(max_blocks + 25, required + 10))
+            if retry_limit <= max_blocks:
+                raise
+            return client.finance_period(
+                kind, start.isoformat(), end.isoformat(), retry_limit,
+                first_invalid=first_invalid,
+                page_hint=None,
+            )
+
+        if depth >= 12:
+            raise
+
+        span_days = (end - start).days
+        midpoint = start + timedelta(days=span_days // 2)
+        left_start, left_end = start, midpoint
+        right_start, right_end = midpoint + timedelta(days=1), end
+
+        left_records, left_meta = _finance_period_reconcile(
+            client, kind, left_start.isoformat(), left_end.isoformat(), max_blocks,
+            first_invalid=first_invalid, max_single_day_blocks=max_single_day_blocks,
+            depth=depth + 1,
+        )
+        right_records, right_meta = _finance_period_reconcile(
+            client, kind, right_start.isoformat(), right_end.isoformat(), max_blocks,
+            first_invalid=first_invalid, max_single_day_blocks=max_single_day_blocks,
+            depth=depth + 1,
+        )
+        records = _merge_financial_records(left_records, right_records, module=kind)
+        return records, {
+            "initialized": True,
+            "first_invalid": right_meta.get("first_invalid") or left_meta.get("first_invalid"),
+            "last_valid": right_meta.get("last_valid") or left_meta.get("last_valid"),
+            "last_http_requests": int(left_meta.get("last_http_requests") or 0) + int(right_meta.get("last_http_requests") or 0),
+            "coverage_from": start.isoformat(),
+            "coverage_to": end.isoformat(),
+            "coverage_complete": bool(left_meta.get("coverage_complete", True) and right_meta.get("coverage_complete", True)),
+            "segmented": True,
+        }
+
+
 def _open_receivable_reconcile_candidates(company_id: int, limit: int = 60) -> tuple[list[dict], int]:
     """Seleciona de forma rotativa títulos locais ainda abertos para consulta individual.
 
@@ -1888,10 +1979,9 @@ def _run_erp(run_id: int, module: str, params: dict):
                     refresh_start = (date.today() - timedelta(days=refresh_days_back)).isoformat()
                     refresh_end = (date.today() + timedelta(days=refresh_days_forward)).isoformat()
                     try:
-                        overlap, overlap_meta = client.finance_period(
-                            "receber", refresh_start, refresh_end, refresh_blocks,
+                        overlap, overlap_meta = _finance_period_reconcile(
+                            client, "receber", refresh_start, refresh_end, refresh_blocks,
                             first_invalid=cursor.get("first_invalid") if cursor.get("initialized") else None,
-                            page_hint=None,
                         )
                         records = _merge_financial_records(records, overlap)
                         _progress(
@@ -2012,10 +2102,9 @@ def _run_erp(run_id: int, module: str, params: dict):
                     refresh_start = (date.today() - timedelta(days=refresh_days_back)).isoformat()
                     refresh_end = (date.today() + timedelta(days=refresh_days_forward)).isoformat()
                     try:
-                        overlap, _ = client.finance_period(
-                            "pagar", refresh_start, refresh_end, refresh_blocks,
+                        overlap, _ = _finance_period_reconcile(
+                            client, "pagar", refresh_start, refresh_end, refresh_blocks,
                             first_invalid=cursor.get("first_invalid") if cursor.get("initialized") else None,
-                            page_hint=None,
                         )
                         records = _merge_financial_records(records, overlap, module="pagar")
                         _progress(
