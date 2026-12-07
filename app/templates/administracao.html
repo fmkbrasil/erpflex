@@ -75,9 +75,33 @@
   <button class="btn primary" type="submit">Criar usuário</button>
 </form></section>
 
-<section class="panel"><h2>Usuários e acessos</h2>
+<section class="panel" id="usuarios"><h2>Usuários e acessos</h2>
 {% for u in users %}<article class="user-admin-card"><div class="user-admin-head"><div><b>{{u.name or u.username}}</b><small>@{{u.username}}{% if u.email %} · {{u.email}}{% endif %}{% if u.last_login_at %} · último login {{u.last_login_at.strftime('%d/%m/%Y %H:%M')}}{% endif %}</small></div><div><span class="badge {{'ok' if u.active else 'muted'}}">{{'Ativo' if u.active else 'Inativo'}}</span>{% if u.is_superuser %}<span class="badge">Superusuário</span>{% endif %}</div></div>
 <div class="access-lines">{% for a,c,p in user_access[u.id] %}<div><b>{{c.trade_name or c.name}}</b> · {{p.name}} · {% if a.active %}ativo{% else %}inativo{% endif %}</div>{% else %}<div>Sem acesso empresarial.</div>{% endfor %}<div class="muted-text">Filiais: {% for ba,b in user_branches[u.id] %}{{b.name}}{% if not loop.last %}, {% endif %}{% else %}nenhuma{% endfor %}</div></div>
+{% if not u.is_superuser %}
+<div class="user-bi-overrides">
+  {% for a,c,p in user_access[u.id] %}
+  {% set ov = user_bi_overrides.get(u.id, {}).get(c.id, {}) %}
+  <details>
+    <summary>Exceções individuais do BI · {{ c.trade_name or c.name }}</summary>
+    <form method="post" action="/administracao/usuario/{{u.id}}/permissoes-bi" class="bi-override-form">
+      <input type="hidden" name="company_id" value="{{c.id}}">
+      <p class="hint">Use somente quando este usuário precisar ser diferente do perfil <b>{{p.name}}</b>. Bloquear prevalece sobre liberar.</p>
+      <div class="bi-override-grid">
+        {% for perm,label,description in bi_fine_permissions %}
+        <div class="bi-override-row">
+          <span><b>{{label}}</b><small>{{description}}</small></span>
+          <label class="check mini"><input type="checkbox" name="allow_permissions" value="{{perm}}" {% if perm in ov.get('ALLOW', []) %}checked{% endif %}> Liberar</label>
+          <label class="check mini deny"><input type="checkbox" name="deny_permissions" value="{{perm}}" {% if perm in ov.get('DENY', []) %}checked{% endif %}> Bloquear</label>
+        </div>
+        {% endfor %}
+      </div>
+      <button class="btn small primary" type="submit">Salvar exceções do BI</button>
+    </form>
+  </details>
+  {% endfor %}
+</div>
+{% endif %}
 <div class="inline-actions"><form method="post" action="/administracao/usuario/{{u.id}}/toggle"><button class="btn small" type="submit">{{'Desativar' if u.active else 'Ativar'}}</button></form><form method="post" action="/administracao/usuario/{{u.id}}/senha" class="inline-form"><input type="password" name="new_password" minlength="6" placeholder="Nova senha" required><button class="btn small" type="submit">Redefinir senha</button></form></div>
 {% if current_user.is_superuser or current_user.id != u.id %}<details><summary>Adicionar/alterar acesso</summary><form method="post" action="/administracao/usuario/{{u.id}}/acesso" class="form-grid compact"><label>Empresa<select name="company_id">{% for c in companies %}<option value="{{c.id}}">{{c.trade_name or c.name}}</option>{% endfor %}</select></label><label>Perfil<select name="profile_id">{% for p in profiles_assignable %}<option value="{{p.id}}">{{p.name}}</option>{% endfor %}</select></label><label class="span-2">Filiais<select name="branch_ids" multiple size="4">{% for b,c in branches %}<option value="{{b.id}}">{{c.trade_name or c.name}} · {{b.name}}</option>{% endfor %}</select></label><button class="btn" type="submit">Salvar acesso</button></form></details>{% endif %}
 </article>{% endfor %}
@@ -85,6 +109,10 @@
 
 <section class="panel"><h2>Auditoria recente</h2><p class="hint">Inclui criação de usuários, alterações de acesso e tentativas bloqueadas pelo controle de permissões.</p><div class="table-wrap"><table><thead><tr><th>Data/hora</th><th>Usuário</th><th>Ação</th><th>Entidade</th><th>Detalhe</th></tr></thead><tbody>{% for log,u in audit %}<tr><td>{{log.created_at.strftime('%d/%m/%Y %H:%M') if log.created_at else '—'}}</td><td>{{u.username if u else 'sistema'}}</td><td>{{log.action}}</td><td>{{log.entity or '—'}}{% if log.entity_id %} #{{log.entity_id}}{% endif %}</td><td>{{log.detail or '—'}}</td></tr>{% else %}<tr><td colspan="5">Sem eventos de auditoria.</td></tr>{% endfor %}</tbody></table></div></section>
 {% endblock %}
+
+<style>
+.user-bi-overrides{margin:10px 0}.user-bi-overrides details{border:1px solid #dce6f1;border-radius:10px;background:#fbfdff;margin-top:7px}.user-bi-overrides summary{cursor:pointer;padding:10px 12px;font-weight:800;color:#173251}.bi-override-form{padding:0 12px 12px}.bi-override-grid{display:grid;gap:6px;margin:9px 0 12px}.bi-override-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;border-top:1px solid #e8eef5;padding:8px 0}.bi-override-row:first-child{border-top:0}.bi-override-row>span{display:flex;flex-direction:column}.bi-override-row small{color:#718198}.check.mini{font-size:12px;white-space:nowrap}.check.mini.deny{color:#a42323}@media(max-width:700px){.bi-override-row{grid-template-columns:1fr 1fr}.bi-override-row>span{grid-column:1/-1}}
+</style>
 {% block scripts %}
 <script>
 document.querySelectorAll('[data-permission-group]').forEach(function(group){

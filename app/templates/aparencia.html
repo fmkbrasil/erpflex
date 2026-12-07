@@ -1,5 +1,9 @@
 {% extends 'base.html' %}
-{% block title %}Aparência e textos · {{ app_name }}{% endblock %}
+{% block title %}Aparência e textos · {{ app_name }}
+<style>
+.login-branding-preview{min-height:260px;border:1px solid #dce6f1;border-radius:14px;background:#eef3f9 center/cover no-repeat;padding:24px;display:flex;align-items:center}.login-preview-left{justify-content:flex-start}.login-preview-center{justify-content:center}.login-preview-right{justify-content:flex-end}.login-mini-card{width:min(320px,100%);background:rgba(255,255,255,.95);border-radius:14px;padding:20px;box-shadow:0 12px 30px rgba(16,35,63,.12);display:flex;flex-direction:column;gap:7px}.login-mini-card img{max-height:58px;max-width:180px;object-fit:contain;object-position:left center}.login-mini-mark{width:36px;height:36px;border-radius:9px;background:#111b2b;color:#fff;display:grid;place-items:center}.login-mini-card b{font-size:22px}.login-mini-card small{color:#6d7c8f}.login-mini-card em{margin-top:8px;background:var(--blue);color:var(--btn-text);border-radius:8px;padding:9px;text-align:center;font-style:normal;font-weight:800}.login-toggle{align-self:end}
+</style>
+{% endblock %}
 {% block content %}
 <section class="hero">
   <div><h1>Aparência e textos</h1><p>Personalize a identidade visual, legendas, títulos, textos e a visibilidade de botões sem alterar dados ou integrações.</p></div>
@@ -40,6 +44,25 @@
     <div class="hint-block"><b>Atalho:</b> clique em <b>Editar interface</b> no canto de qualquer tela. Textos, botões e cards do BI serão destacados. Ao clicar em um botão, escolha entre <b>Editar texto</b> e <b>Ocultar botão</b>. Ao clicar em um card, use <b>Ocultar card</b>. Itens ocultos reaparecem de forma translúcida durante a edição para poderem ser restaurados.</div>
   </section>
 </div>
+
+<section class="panel login-branding-config">
+  <div class="panel-title"><div><h2>Tela de entrada</h2><p class="hint">Identidade global exibida antes do login. Use a mesma marca no navegador, PWA e aplicativo Android/iOS.</p></div></div>
+  <form method="post" action="/aparencia/login" enctype="multipart/form-data" class="form-grid wide">
+    <label>Título<input name="title" maxlength="180" value="{{ login_form.title }}" placeholder="Ex.: Portal Lebanon"></label>
+    <label>Texto do botão<input name="button_text" maxlength="80" value="{{ login_form.button_text }}"></label>
+    <label class="span-2">Subtítulo<input name="subtitle" maxlength="255" value="{{ login_form.subtitle }}" placeholder="Ex.: Acesso ao BI e operações"></label>
+    <label>Posição do cartão<select name="card_position"><option value="left" {% if login_form.card_position=='left' %}selected{% endif %}>Esquerda</option><option value="center" {% if login_form.card_position=='center' %}selected{% endif %}>Centro</option><option value="right" {% if login_form.card_position=='right' %}selected{% endif %}>Direita</option></select></label>
+    <label class="check login-toggle"><input type="checkbox" name="show_brand_mark" value="1" {% if login_form.show_brand_mark %}checked{% endif %}> Exibir símbolo padrão quando não houver logo</label>
+    <label>Logotipo <input type="file" name="logo" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG ou WEBP · até 2,5 MB.</small></label>
+    <label>Imagem de fundo <input type="file" name="background" accept="image/png,image/jpeg,image/webp"><small>Opcional. Recomenda-se imagem horizontal.</small></label>
+    <label class="check"><input type="checkbox" name="remove_logo" value="1"> Remover logotipo atual</label>
+    <label class="check"><input type="checkbox" name="remove_background" value="1"> Remover imagem de fundo atual</label>
+    <div class="span-2 login-branding-preview login-preview-{{ login_form.card_position }}" {% if login_form.background_data %}style="background-image:linear-gradient(rgba(244,247,251,.35),rgba(244,247,251,.35)),url('{{ login_form.background_data }}')"{% endif %}>
+      <div class="login-mini-card">{% if login_form.logo_data %}<img src="{{ login_form.logo_data }}" alt="Logo atual">{% elif login_form.show_brand_mark %}<span class="login-mini-mark">◆</span>{% endif %}<b>{{ login_form.title }}</b><small>{{ login_form.subtitle }}</small><em>{{ login_form.button_text }}</em></div>
+    </div>
+    <button class="btn primary" type="submit">Salvar tela de entrada</button>
+  </form>
+</section>
 
 <section class="panel">
   <div class="panel-title"><div><h2>Textos personalizados</h2><p class="hint">As substituições abaixo são aplicadas automaticamente em toda a interface da empresa atual.</p></div><span>{{ labels|length }} alteração(ões)</span></div>

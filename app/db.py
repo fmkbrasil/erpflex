@@ -43,7 +43,7 @@ class Base(DeclarativeBase):
 
 
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 
 class SchemaState(Base):
@@ -198,6 +198,30 @@ class UserBranchAccess(Base):
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id", ondelete="CASCADE"), index=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     __table_args__ = (UniqueConstraint("user_id", "branch_id", name="uq_user_branch"),)
+
+
+class UserPermissionOverride(Base):
+    __tablename__ = "user_permission_overrides"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("app_users.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    permission: Mapped[str] = mapped_column(String(120), index=True)
+    effect: Mapped[str] = mapped_column(String(10), default="DENY", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("user_id", "company_id", "permission", name="uq_user_permission_override"),)
+
+
+class LoginBrandingSetting(Base):
+    __tablename__ = "login_branding_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    title: Mapped[str] = mapped_column(String(180), default="BI ERPFLEX")
+    subtitle: Mapped[str] = mapped_column(String(255), default="Núcleo central · acesso por usuário e perfil")
+    button_text: Mapped[str] = mapped_column(String(80), default="Entrar")
+    card_position: Mapped[str] = mapped_column(String(20), default="center")
+    logo_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    background_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    show_brand_mark: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class AuditLog(Base):
@@ -1028,21 +1052,21 @@ class RouteOptimizationStop(Base):
 DEFAULT_PERMISSIONS = {
     "Administrador": ["*"],
     "Diretoria": [
-        "dashboard.view", "bi.view", "cadastros.view", "faturamento.view", "financeiro.view", "compras.view",
+        "dashboard.view", "bi.view", "bi.overview", "bi.sales", "bi.receivables", "bi.payables", "bi.cashflow", "bi.dre", "bi.commercial", "bi.prices", "bi.purchases", "bi.logistics", "bi.alerts", "cadastros.view", "faturamento.view", "financeiro.view", "compras.view",
         "logistica.view", "roteirizar.view", "painel_entregas.view", "painel_gerencial.view", "relatorios.view", "roteiros.view", "ocorrencias.view", "responsaveis.view", "frota.view", "diagnostico.view", "api.read"
     ],
     "Operacional": [
-        "dashboard.view", "bi.view", "logistica.view", "logistica.edit", "roteirizar.view", "roteirizar.manage", "importar.manage",
+        "dashboard.view", "bi.view", "bi.overview", "bi.sales", "bi.receivables", "bi.payables", "bi.cashflow", "bi.dre", "bi.commercial", "bi.prices", "bi.purchases", "bi.logistics", "bi.alerts", "logistica.view", "logistica.edit", "roteirizar.view", "roteirizar.manage", "importar.manage",
         "painel_entregas.view", "painel_gerencial.view", "relatorios.view", "roteiros.view", "roteiros.manage",
         "baixa.manage", "ocorrencias.view", "ocorrencias.manage", "responsaveis.view", "responsaveis.manage",
         "regras.manage", "parametros.manage", "frota.view", "frota.manage", "motorista.portal", "api.read"
     ],
     "Financeiro": [
-        "dashboard.view", "bi.view", "cadastros.view", "faturamento.view",
+        "dashboard.view", "bi.view", "bi.overview", "bi.sales", "bi.receivables", "bi.payables", "bi.cashflow", "bi.dre", "bi.commercial", "bi.prices", "bi.purchases", "bi.logistics", "bi.alerts", "cadastros.view", "faturamento.view",
         "financeiro.view", "financeiro.manage", "compras.view"
     ],
     "Consulta": [
-        "dashboard.view", "bi.view", "cadastros.view", "faturamento.view", "financeiro.view", "compras.view",
+        "dashboard.view", "bi.view", "bi.overview", "bi.sales", "bi.receivables", "bi.payables", "bi.cashflow", "bi.dre", "bi.commercial", "bi.prices", "bi.purchases", "bi.logistics", "bi.alerts", "cadastros.view", "faturamento.view", "financeiro.view", "compras.view",
         "logistica.view", "roteirizar.view", "painel_entregas.view", "painel_gerencial.view", "relatorios.view", "roteiros.view", "ocorrencias.view", "responsaveis.view", "frota.view"
     ],
     "Motorista": ["motorista.portal"],
@@ -1167,6 +1191,7 @@ def _apply_schema_migrations(previous_version: int, backup_path: Path | None) ->
     # V18: CFOPs configuráveis que não compõem faturamento/vendas comerciais.
     # V19: regras comerciais especiais para auditoria de preço e distinção entre desconto financeiro e desconto no preço.
     # V20: integração nativa do Roteirizador V46.5 (frota, motorista, avisos, fotos, rodízio, ponto de partida e otimização).
+    # V21: permissões granulares do BI, exceções individuais por usuário e identidade visual da tela de login.
     # create_all cria novas tabelas sem apagar ou recriar tabelas existentes.
     Base.metadata.create_all(bind=engine)
     if "partners" in inspect(engine).get_table_names():
@@ -1259,6 +1284,23 @@ def _apply_schema_migrations(previous_version: int, backup_path: Path | None) ->
                     ).limit(1))
                     if not exists:
                         db.add(ProfilePermission(profile_id=profile_id, permission=manage_perm))
+            db.commit()
+    # V21 preserva o acesso dos perfis existentes: quem já podia abrir o BI
+    # recebe todas as visões granulares; o administrador pode restringir depois.
+    if previous_version < 21:
+        fine_bi_permissions = [
+            "bi.overview", "bi.sales", "bi.receivables", "bi.payables", "bi.cashflow",
+            "bi.dre", "bi.commercial", "bi.prices", "bi.purchases", "bi.logistics", "bi.alerts",
+        ]
+        with SessionLocal() as db:
+            profile_ids = set(db.scalars(select(ProfilePermission.profile_id).where(ProfilePermission.permission == "bi.view")).all())
+            for profile_id in profile_ids:
+                existing = set(db.scalars(select(ProfilePermission.permission).where(ProfilePermission.profile_id == profile_id)).all())
+                for perm in fine_bi_permissions:
+                    if perm not in existing:
+                        db.add(ProfilePermission(profile_id=profile_id, permission=perm))
+            if not db.get(LoginBrandingSetting, 1):
+                db.add(LoginBrandingSetting(id=1))
             db.commit()
     with SessionLocal() as db:
         state = db.get(SchemaState, 1)

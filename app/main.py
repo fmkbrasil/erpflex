@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import base64
 import html
 import json
 import math
@@ -19,7 +20,7 @@ from pathlib import Path
 from urllib.parse import quote_plus, urlencode
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import and_, func, or_, select
@@ -34,7 +35,7 @@ from .db import (
     AccessProfile, AppUser, AuditLog, BoxType, Branch, BreadProductionParameter, Company, CollectionAutomationConfig, CollectionCustomerRule, CollectionSendLog, CommercialPriceRule, Delivery, DeliveryAssignment, DeliveryMovement,
     DeliveryOccurrence, DeliveryOccurrencePhoto, DeliveryNotice, DeliveryRule, DriverDeliveryState, DriverDocument, DriverLocation, DriverUserLink, DreExpenseMapping, FinancialTitle, LogisticsImport, LogisticsSetting, LogisticsStartPoint, Partner, Product, ProfilePermission, PurchaseInvoice, PurchaseItem, RawRecord, RotationRule, RouteOptimization, RouteOptimizationStop, SalesCfopExclusion, SalesInvoiceItem,
     Region, Responsible, Route, RouteCost, RouteStop, SalesInvoice, SalesOrder, SessionLocal, SyncAutomationConfig, SyncAutomationModule, SyncProgress, SyncRun, SyncWorkerHeartbeat, Vehicle, VehicleMaintenance,
-    UserBranchAccess, UserCompanyAccess, UserViewPreference, UIThemeSetting, UILabelOverride, create_sqlite_backup, database_status, init_db
+    UserBranchAccess, UserCompanyAccess, UserPermissionOverride, UserViewPreference, UIThemeSetting, UILabelOverride, LoginBrandingSetting, create_sqlite_backup, database_status, init_db
 )
 from .access import access_context, add_audit, auth_configured, can, current_user, first_allowed_path
 from .fiscal_rules import active_excluded_cfops, excluded_invoice_ids, invoice_cfops, normalize_cfop
@@ -65,11 +66,20 @@ def _is_mobile_request(request: Request) -> bool:
         return True
     return bool(MOBILE_USER_AGENT_RE.search(request.headers.get("user-agent") or ""))
 
-app = FastAPI(title=APP_NAME, version="1.3.91")
+app = FastAPI(title=APP_NAME, version="1.3.93")
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 UPLOADS_DIR = DATA_DIR / "uploads"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    return FileResponse(
+        str(BASE_DIR / "static" / "sw.js"),
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+    )
+
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 templates.env.globals["cliente_exibicao"] = cliente_exibicao
 templates.env.globals["endereco_busca"] = endereco_busca
@@ -92,7 +102,7 @@ def startup():
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
-    public = path in {"/login", "/health"} or path.startswith("/static/")
+    public = path in {"/login", "/health", "/sw.js"} or path.startswith("/static/")
     with SessionLocal() as db:
         configured = auth_configured(db)
         if not public and configured and not request.session.get("user_id"):
@@ -194,11 +204,78 @@ DEFAULT_UI_THEME = {
     "panel_color": "#ffffff", "text_color": "#10233f", "button_text_color": "#ffffff",
 }
 
+DEFAULT_LOGIN_BRANDING = {
+    "title": "BI ERPFLEX",
+    "subtitle": "Núcleo central · acesso por usuário e perfil",
+    "button_text": "Entrar",
+    "card_position": "center",
+    "logo_data": None,
+    "background_data": None,
+    "show_brand_mark": True,
+}
+
+BI_FINE_PERMISSIONS = [
+    ("bi.overview", "Visão executiva", "Cards gerais e visão inicial do BI."),
+    ("bi.sales", "Faturamento", "Faturamento, NF-e e evolução de vendas."),
+    ("bi.receivables", "Contas a Receber", "Carteira, vencidos, recebimentos, clientes e aging."),
+    ("bi.payables", "Contas a Pagar", "Carteira, vencidos, pagamentos e fornecedores."),
+    ("bi.cashflow", "Fluxo de Caixa", "Entradas, saídas, fluxo líquido e agenda financeira."),
+    ("bi.dre", "DRE Gerencial", "DRE, grupos e indicadores de resultado."),
+    ("bi.commercial", "Comercial", "Vendedores, clientes, categorias e subcategorias."),
+    ("bi.prices", "Preços e auditoria", "Tabela de preços e auditoria de preço praticado."),
+    ("bi.purchases", "Compras", "Compras e fornecedores no BI."),
+    ("bi.logistics", "Estoque e Logística", "Indicadores de estoque, regiões e logística."),
+    ("bi.alerts", "Alertas e oportunidades", "Alertas gerenciais e oportunidades."),
+]
+BI_SECTION_PERMISSIONS = {
+    "visao-geral": "bi.overview", "faturamento": "bi.sales",
+    "contas-receber": "bi.receivables", "contas-pagar": "bi.payables",
+    "fluxo-caixa": "bi.cashflow", "dre": "bi.dre",
+    "vendedores": "bi.commercial", "clientes": "bi.commercial", "produtos": "bi.commercial",
+    "compras": "bi.purchases", "estoque-logistica": "bi.logistics", "alertas": "bi.alerts",
+}
+BI_DETAIL_PERMISSIONS = {
+    "ar": "bi.receivables", "ar-open": "bi.receivables", "ar-overdue": "bi.receivables",
+    "ar-due": "bi.receivables", "ar-received": "bi.receivables", "ar-contract": "bi.receivables",
+    "ar-bank": "bi.receivables", "ar-aging": "bi.receivables", "top-clients": "bi.receivables",
+    "ap": "bi.payables", "ap-open": "bi.payables", "ap-overdue": "bi.payables",
+    "ap-due": "bi.payables", "ap-paid": "bi.payables", "ap-supplier": "bi.payables", "top-suppliers": "bi.payables",
+    "sales": "bi.sales", "sales-client": "bi.sales", "sales-zone": "bi.sales", "sales-state": "bi.sales",
+    "sales-payment-practiced": "bi.sales", "sales-terms": "bi.sales", "sales-value-range": "bi.sales", "sales-period": "bi.sales",
+    "commercial": "bi.commercial", "commercial-seller": "bi.commercial", "commercial-category": "bi.commercial",
+    "commercial-subcategory": "bi.commercial", "commercial-price-table": "bi.prices", "sales-price-audit": "bi.prices",
+    "cash-period": "bi.cashflow", "agenda-7": "bi.cashflow",
+}
+
+def _bi_access_map(ac):
+    return {perm.split('.', 1)[1]: can(ac, perm) for perm, _label, _desc in BI_FINE_PERMISSIONS}
+
+def _bi_denied_response(request: Request, permission: str):
+    safe = "/"
+    with SessionLocal() as db:
+        try:
+            ac = access_context(db, request)
+            safe = first_allowed_path(ac, mobile=_is_mobile_request(request))
+            add_audit(db, ac, "ACESSO_NEGADO", "bi", permission, f"BI exige {permission}")
+            db.commit()
+        except Exception:
+            db.rollback()
+    if request.headers.get("x-requested-with") == "fetch":
+        return HTMLResponse('<div class="alert error">Seu usuário não possui acesso a esta informação do BI.</div>', status_code=403)
+    return RedirectResponse(f"/sem-acesso?permission={quote_plus(permission)}&next={quote_plus(safe)}", status_code=303)
+
 def render(request: Request, template: str, **ctx):
     theme = dict(DEFAULT_UI_THEME)
+    login_branding = dict(DEFAULT_LOGIN_BRANDING)
     label_overrides = {}
     hidden_controls = {}
     with SessionLocal() as db:
+        branding_row = db.get(LoginBrandingSetting, 1)
+        if branding_row:
+            for key in login_branding:
+                value = getattr(branding_row, key, None)
+                if value is not None:
+                    login_branding[key] = value
         configured = auth_configured(db)
         ac = None
         if not configured or request.session.get("user_id"):
@@ -226,17 +303,29 @@ def render(request: Request, template: str, **ctx):
                 if r.original_text and r.original_text.startswith(UI_HIDE_PREFIX)
             }
     if ac:
+        bi_paths = [("bi.overview", "/bi/visao-geral"), ("bi.sales", "/bi/faturamento"),
+                    ("bi.receivables", "/bi/contas-receber"), ("bi.payables", "/bi/contas-pagar"),
+                    ("bi.cashflow", "/bi/fluxo-caixa"), ("bi.dre", "/bi/dre"),
+                    ("bi.commercial", "/bi/vendedores"), ("bi.purchases", "/bi/compras"),
+                    ("bi.logistics", "/bi/estoque-logistica"), ("bi.alerts", "/bi/alertas")]
+        bi_home_url = next((path for perm, path in bi_paths if can(ac, perm)), "/bi/visao-geral")
+        bi_available = can(ac, "bi.view") and any(can(ac, perm) for perm, _path in bi_paths)
         ctx.update({
             "company": ctx.get("company") or ac.company, "branch": ac.branch, "current_user": ac.user,
             "current_profile": ac.profile, "permissions": ac.permissions, "available_companies": ac.companies,
             "available_branches": ac.branches, "can_perm": lambda p: can(ac, p),
-            "home_url": first_allowed_path(ac, mobile=False),
+            "home_url": first_allowed_path(ac, mobile=_is_mobile_request(request)),
+            "bi_home_url": bi_home_url, "bi_available": bi_available,
         })
     else:
         ctx.update({"branch": None, "current_user": None, "current_profile": None, "permissions": set(),
-                    "available_companies": [], "available_branches": [], "can_perm": lambda p: False, "home_url": "/"})
+                    "available_companies": [], "available_branches": [], "can_perm": lambda p: False, "home_url": "/",
+                    "bi_home_url": "/bi/visao-geral", "bi_available": False})
+    ua = request.headers.get("user-agent") or ""
+    native_app = "BI-ERPFLEX-App" in ua
     ctx.update({"request": request, "app_name": APP_NAME, "auth_enabled": configured,
-                "ui_theme": theme, "ui_label_overrides": label_overrides, "ui_hidden_controls": hidden_controls})
+                "ui_theme": theme, "ui_label_overrides": label_overrides, "ui_hidden_controls": hidden_controls,
+                "login_branding": login_branding, "native_app": native_app})
     return templates.TemplateResponse(template, ctx)
 
 
@@ -247,7 +336,7 @@ def company_context(db, request: Request):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "version": "1.3.91", "schema": database_status().get("schema_version"), "erpflex_engine": (os.getenv("ERPFLEX_ENGINE") or "go_v78")}
+    return {"ok": True, "version": "1.3.93", "schema": database_status().get("schema_version"), "erpflex_engine": (os.getenv("ERPFLEX_ENGINE") or "go_v78")}
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -451,8 +540,12 @@ def _aging_receivables(rows, today: date):
 @app.get("/dashboard-gerencial", response_class=HTMLResponse)
 def dashboard_gerencial_legacy(request: Request):
     query = request.url.query
-    target = "/bi/visao-geral" + (f"?{query}" if query else "")
-    return RedirectResponse(target, status_code=302)
+    with SessionLocal() as db:
+        ac = access_context(db, request)
+        target = first_allowed_path(ac, mobile=False)
+        if not target.startswith("/bi/"):
+            return RedirectResponse(target, status_code=302)
+    return RedirectResponse(target + (f"?{query}" if query else ""), status_code=302)
 
 
 def _bi_filters_from_request(request: Request) -> dict[str, str]:
@@ -462,87 +555,89 @@ def _bi_filters_from_request(request: Request) -> dict[str, str]:
 
 @app.get("/bi", response_class=HTMLResponse)
 def bi_home(request: Request):
-    return RedirectResponse("/bi/visao-geral", status_code=302)
+    with SessionLocal() as db:
+        ac = access_context(db, request)
+        return RedirectResponse(first_allowed_path(ac, mobile=False), status_code=302)
 
 
 @app.get("/bi/export.xlsx")
 def bi_export_excel(request: Request, period: str = "month", date_from: str = "", date_to: str = ""):
     filters = _bi_filters_from_request(request)
     with SessionLocal() as db:
-        cid, company = company_context(db, request)
+        ac = access_context(db, request)
+        allowed = _bi_access_map(ac)
+        if not any(allowed.values()):
+            return _bi_denied_response(request, "bi.view")
+        cid, company = ac.company.id, ac.company
         data = build_bi(db, cid, period, date_from, date_to, filters)
+
     wb = Workbook()
     ws = wb.active
-    ws.title = "Visão Geral"
+    ws.title = "Resumo permitido"
     ws.append(["BI Gerencial", company.trade_name or company.name])
     ws.append(["Período", f"{data['meta']['start'].strftime('%d/%m/%Y')} a {data['meta']['end'].strftime('%d/%m/%Y')}"])
     ws.append([])
     ws.append(["Indicador", "Valor"])
-    for label, value in [
-        ("Faturamento", data['overview']['sales']), ("NF-e emitidas", data['overview']['sales_docs']),
-        ("Contas a receber em aberto", data['overview']['ar_open']), ("Inadimplência", data['overview']['overdue']),
-        ("Contas a pagar em aberto", data['overview']['ap_open']), ("Recebido no período", data['overview']['received']),
-        ("Pago no período", data['overview']['paid']), ("Clientes que compraram", data['overview']['customers_bought']),
-    ]: ws.append([label, value])
-    sheets = [
-        ("Faturamento", data['sales']['documents'], ["number","date","partner","value"]),
-        ("Receber", data['receivables']['titles'], ["document","partner","due","value","paid","balance","bank","wallet"]),
-        ("Pagar", data['payables']['titles'], ["document","partner","due","status","days_overdue","value","paid","balance"]),
-        ("Compras", data['purchases']['documents'], ["number","date","partner","value","reconciliation"]),
-    ]
-    for title, rows, cols in sheets:
-        sh=wb.create_sheet(title)
+    permitted_metrics = []
+    if allowed.get("sales"):
+        permitted_metrics += [("Faturamento", data['overview']['sales']), ("NF-e emitidas", data['overview']['sales_docs'])]
+    if allowed.get("receivables"):
+        permitted_metrics += [("Contas a receber em aberto", data['overview']['ar_open']), ("Inadimplência", data['overview']['overdue'])]
+    if allowed.get("payables"):
+        permitted_metrics += [("Contas a pagar em aberto", data['overview']['ap_open'])]
+    if allowed.get("cashflow"):
+        permitted_metrics += [("Recebido no período", data['overview']['received']), ("Pago no período", data['overview']['paid'])]
+    if allowed.get("commercial"):
+        permitted_metrics += [("Clientes que compraram", data['overview']['customers_bought'])]
+    for label, value in permitted_metrics:
+        ws.append([label, value])
+    for cell in ws[4]: cell.font = Font(bold=True)
+    ws.column_dimensions['A'].width = 34; ws.column_dimensions['B'].width = 24
+
+    def add_table(title, rows, cols):
+        sh = wb.create_sheet(title)
         sh.append(cols)
-        for row in rows: sh.append([row.get(c) for c in cols])
-        for cell in sh[1]: cell.font=Font(bold=True)
-        for col in range(1, len(cols)+1): sh.column_dimensions[get_column_letter(col)].width=22
-    pagar = wb.create_sheet("Pagar Resumo")
-    pagar.append(["Contas a Pagar", company.trade_name or company.name])
-    pagar.append(["Período", f"{data['meta']['start'].strftime('%d/%m/%Y')} a {data['meta']['end'].strftime('%d/%m/%Y')}"])
-    pagar.append([])
-    pagar.append(["Indicador", "Valor"])
-    for label, value in [
-        ("Previsto no período", data['payables']['planned']),
-        ("Realizado no período", data['payables']['realized']),
-        ("Desvio realizado x previsto", data['payables']['variance']),
-        ("Execução do previsto (%)", data['payables']['execution_pct']),
-        ("Vencido em aberto", data['payables']['overdue']),
-        ("Títulos vencidos", data['payables']['overdue_count']),
-        ("Pago em atraso no período", data['payables']['paid_late']),
-        ("Total em aberto", data['payables']['open']),
-        ("Total a vencer", data['payables']['due']),
-    ]:
-        pagar.append([label, value])
-    pagar.append([])
-    pagar.append(["Fluxo de caixa de curto prazo", "Pagamentos previstos", "Recebimentos conhecidos", "Saldo líquido", "Cobertura %"])
-    for row in data['payables']['short_cashflow']:
-        pagar.append([f"Próximos {row['days']} dias", row['payables'], row['receivables'], row['net'], row['coverage_pct']])
-    for cell in pagar[4]: cell.font=Font(bold=True)
-    for cell in pagar[15]: cell.font=Font(bold=True)
-    for col in range(1,6): pagar.column_dimensions[get_column_letter(col)].width=28
+        for row in rows:
+            sh.append([row.get(c) for c in cols])
+        for cell in sh[1]: cell.font = Font(bold=True)
+        for col in range(1, len(cols)+1): sh.column_dimensions[get_column_letter(col)].width = 22
 
-    dre = wb.create_sheet("DRE Gerencial")
-    dre.append(["DRE Gerencial", company.trade_name or company.name])
-    dre.append(["Período", f"{data['meta']['start'].strftime('%d/%m/%Y')} a {data['meta']['end'].strftime('%d/%m/%Y')}"])
-    dre.append(["Observação", "Demonstrativo gerencial. Linhas sem base confiável permanecem como Dados indisponíveis."])
-    dre.append([])
-    dre.append(["Linha", "Período atual", "Período anterior", "Variação %", "Disponível", "Critério"])
-    for row in data["dre"]["rows"]:
-        dre.append([row["label"], row["value"], row["previous"], row["variation"], "Sim" if row["available"] else "Não", row["note"]])
-    dre.append([])
-    dre.append(["DRE mensal resumida", data["dre"]["year"]])
-    dre.append(["Mês", "Receita bruta", "Despesas conhecidas", "Resultado gerencial parcial"])
-    for row in data["dre"]["monthly"]:
-        dre.append([row["label"], row["sales"], row["expenses"], row["partial"]])
-    for cell in dre[5]: cell.font=Font(bold=True)
-    for cell in dre[5+len(data["dre"]["rows"])+3]: cell.font=Font(bold=True)
-    dre.column_dimensions['A'].width=42; dre.column_dimensions['B'].width=22; dre.column_dimensions['C'].width=22; dre.column_dimensions['D'].width=16; dre.column_dimensions['E'].width=14; dre.column_dimensions['F'].width=70
+    if allowed.get("sales"):
+        add_table("Faturamento", data['sales']['documents'], ["number","date","partner","value"])
+    if allowed.get("receivables"):
+        add_table("Receber", data['receivables']['titles'], ["document","partner","due","value","paid","balance","bank","wallet"])
+    if allowed.get("payables"):
+        add_table("Pagar", data['payables']['titles'], ["document","partner","due","status","days_overdue","value","paid","balance"])
+        pagar = wb.create_sheet("Pagar Resumo")
+        pagar.append(["Contas a Pagar", company.trade_name or company.name])
+        pagar.append(["Período", f"{data['meta']['start'].strftime('%d/%m/%Y')} a {data['meta']['end'].strftime('%d/%m/%Y')}"])
+        pagar.append([]); pagar.append(["Indicador", "Valor"])
+        for label, value in [("Previsto no período", data['payables']['planned']), ("Realizado no período", data['payables']['realized']),
+                             ("Desvio realizado x previsto", data['payables']['variance']), ("Execução do previsto (%)", data['payables']['execution_pct']),
+                             ("Vencido em aberto", data['payables']['overdue']), ("Títulos vencidos", data['payables']['overdue_count']),
+                             ("Pago em atraso no período", data['payables']['paid_late']), ("Total em aberto", data['payables']['open']),
+                             ("Total a vencer", data['payables']['due'])]:
+            pagar.append([label, value])
+        if allowed.get("cashflow"):
+            pagar.append([]); pagar.append(["Fluxo de caixa de curto prazo", "Pagamentos previstos", "Recebimentos conhecidos", "Saldo líquido", "Cobertura %"])
+            for row in data['payables']['short_cashflow']:
+                pagar.append([f"Próximos {row['days']} dias", row['payables'], row['receivables'], row['net'], row['coverage_pct']])
+        for col in range(1,6): pagar.column_dimensions[get_column_letter(col)].width = 28
+    if allowed.get("purchases"):
+        add_table("Compras", data['purchases']['documents'], ["number","date","partner","value","reconciliation"])
+    if allowed.get("dre"):
+        dre = wb.create_sheet("DRE Gerencial")
+        dre.append(["DRE Gerencial", company.trade_name or company.name])
+        dre.append(["Período", f"{data['meta']['start'].strftime('%d/%m/%Y')} a {data['meta']['end'].strftime('%d/%m/%Y')}"])
+        dre.append(["Observação", "Demonstrativo gerencial. Linhas sem base confiável permanecem como Dados indisponíveis."])
+        dre.append([]); dre.append(["Linha", "Período atual", "Período anterior", "Variação %", "Disponível", "Critério"])
+        for row in data["dre"]["rows"]:
+            dre.append([row["label"], row["value"], row["previous"], row["variation"], "Sim" if row["available"] else "Não", row["note"]])
+        dre.column_dimensions['A'].width=42; dre.column_dimensions['B'].width=22; dre.column_dimensions['C'].width=22; dre.column_dimensions['D'].width=16; dre.column_dimensions['E'].width=14; dre.column_dimensions['F'].width=70
 
-    for cell in ws[4]: cell.font=Font(bold=True)
-    ws.column_dimensions['A'].width=34; ws.column_dimensions['B'].width=24
-    out=io.BytesIO(); wb.save(out); out.seek(0)
-    filename=f"BI_Gerencial_{data['meta']['start'].isoformat()}_{data['meta']['end'].isoformat()}.xlsx"
-    return Response(out.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition":f'attachment; filename="{filename}"'})
+    out = io.BytesIO(); wb.save(out); out.seek(0)
+    filename = f"BI_Gerencial_{data['meta']['start'].isoformat()}_{data['meta']['end'].isoformat()}.xlsx"
+    return Response(out.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @app.post("/bi/dre/classificacao")
@@ -551,7 +646,10 @@ async def bi_dre_classificacao(request: Request):
     categories = [str(x or "").strip() for x in form.getlist("source_category")]
     groups = [str(x or "NAO_CLASSIFICADO").strip() for x in form.getlist("dre_group")]
     with SessionLocal() as db:
-        cid, company = company_context(db, request)
+        ac = access_context(db, request)
+        if not can(ac, "bi.dre"):
+            return _bi_denied_response(request, "bi.dre")
+        cid, company = ac.company.id, ac.company
         for category, group in zip(categories, groups):
             if not category:
                 continue
@@ -582,17 +680,25 @@ async def bi_dre_classificacao(request: Request):
 def bi_advanced_analysis(request: Request, section: str, period: str = "month", date_from: str = "", date_to: str = ""):
     if section not in SECTIONS:
         return RedirectResponse("/bi/visao-geral", status_code=302)
+    permission = BI_SECTION_PERMISSIONS.get(section, "bi.overview")
     filters = _bi_filters_from_request(request)
     with SessionLocal() as db:
-        cid, company = company_context(db, request)
+        ac = access_context(db, request)
+        if not can(ac, permission):
+            return _bi_denied_response(request, permission)
+        cid, company = ac.company.id, ac.company
         data = build_bi(db, cid, period, date_from, date_to, filters)
-    return render(request, "bi_legacy.html", company=company, data=data, sections=SECTIONS, section=section, section_title=SECTIONS[section], period=period, filters=filters)
+    return render(request, "bi_legacy.html", company=company, data=data, sections=SECTIONS, section=section, section_title=SECTIONS[section], period=period, filters=filters, bi_access=_bi_access_map(ac))
 
 
 @app.get("/bi/detalhe/{detail_key}", response_class=HTMLResponse)
 def bi_fast_detail(request: Request, detail_key: str, period: str = "month", date_from: str = "", date_to: str = "", q: str = ""):
+    permission = BI_DETAIL_PERMISSIONS.get(detail_key, "bi.overview")
     with SessionLocal() as db:
-        cid, company = company_context(db, request)
+        ac = access_context(db, request)
+        if not can(ac, permission):
+            return _bi_denied_response(request, permission)
+        cid, company = ac.company.id, ac.company
         detail = build_fast_detail(db, cid, detail_key, period, date_from, date_to, q)
     return render(request, "bi_fast_detail.html", company=company, detail=detail)
 
@@ -601,12 +707,15 @@ def bi_fast_detail(request: Request, detail_key: str, period: str = "month", dat
 def bi_section(request: Request, section: str, period: str = "month", date_from: str = "", date_to: str = ""):
     if section not in SECTIONS:
         return RedirectResponse("/bi/visao-geral", status_code=302)
-    # V1.3.67: todo o BI principal usa a camada leve. O parâmetro section é
-    # preservado por compatibilidade com favoritos/menus antigos.
+    permission = BI_SECTION_PERMISSIONS.get(section, "bi.overview")
     with SessionLocal() as db:
-        cid, company = company_context(db, request)
+        ac = access_context(db, request)
+        if not can(ac, permission):
+            return _bi_denied_response(request, permission)
+        cid, company = ac.company.id, ac.company
         data = build_fast_bi(db, cid, period, date_from, date_to)
-    return render(request, "bi_fast.html", company=company, data=data, sections=SECTIONS, section=section, section_title="BI Gerencial", period=period)
+        bi_access = _bi_access_map(ac)
+    return render(request, "bi_fast.html", company=company, data=data, sections=SECTIONS, section=section, section_title="BI Gerencial", period=period, bi_access=bi_access)
 
 
 @app.post("/bi/sincronizar")
@@ -6351,8 +6460,9 @@ def diagnostico(request: Request):
 PERMISSION_GROUPS = [
     ("Geral", [
         ("dashboard.view", "Início / indicadores", "Visualizar a página inicial e seus indicadores."),
-        ("bi.view", "BI Gerencial / DRE", "Consultar todos os painéis e análises do BI."),
+        ("bi.view", "Acessar BI Gerencial", "Entrar no módulo de BI; as informações internas são controladas abaixo."),
     ]),
+    ("BI — informações permitidas", BI_FINE_PERMISSIONS),
     ("Comercial e Financeiro", [
         ("cadastros.view", "Cadastros", "Consultar clientes, fornecedores, produtos e demais cadastros."),
         ("faturamento.view", "Faturamento — consultar", "Consultar NF-e de saída e DANFE."),
@@ -6395,6 +6505,7 @@ PERMISSION_GROUPS = [
 PERMISSION_CATALOG = [(perm, label) for _group, items in PERMISSION_GROUPS for perm, label, _description in items]
 PERMISSION_DESCRIPTIONS = {perm: description for _group, items in PERMISSION_GROUPS for perm, _label, description in items}
 PERMISSION_DEPENDENCIES = {
+    **{perm: {"bi.view"} for perm, _label, _description in BI_FINE_PERMISSIONS},
     "faturamento.manage": {"faturamento.view"},
     "financeiro.manage": {"financeiro.view"},
     "compras.manage": {"compras.view"},
@@ -6409,7 +6520,7 @@ PERMISSION_DEPENDENCIES = {
     "frota.manage": {"frota.view", "logistica.view"},
     "importar.manage": {"logistica.view"},
 }
-
+PERMISSION_DEPENDENCIES["bi.prices"] = {"bi.view", "bi.overview"}
 
 
 def _valid_hex_color(value: str, fallback: str) -> str:
@@ -6429,7 +6540,14 @@ def appearance_page(request: Request):
         if theme_row:
             for key in theme:
                 theme[key] = getattr(theme_row, key) or theme[key]
-    return render(request, "aparencia.html", company=company, theme_form=theme, labels=labels, hidden_controls=hidden_controls, ui_hide_prefix=UI_HIDE_PREFIX)
+        branding_row = db.get(LoginBrandingSetting, 1)
+        login_form = dict(DEFAULT_LOGIN_BRANDING)
+        if branding_row:
+            for key in login_form:
+                value = getattr(branding_row, key, None)
+                if value is not None:
+                    login_form[key] = value
+    return render(request, "aparencia.html", company=company, theme_form=theme, labels=labels, hidden_controls=hidden_controls, ui_hide_prefix=UI_HIDE_PREFIX, login_form=login_form)
 
 
 @app.post("/aparencia/tema")
@@ -6448,6 +6566,50 @@ async def appearance_theme_save(request: Request):
         add_audit(db, ac, "TEMA_INTERFACE_ATUALIZADO", "ui_theme", row.id, "Cores da aplicação atualizadas")
         db.commit()
     return RedirectResponse("/aparencia?saved=theme", status_code=303)
+
+
+def _image_to_data_url(upload: UploadFile | None, max_bytes: int = 2_500_000) -> str | None:
+    if not upload or not upload.filename:
+        return None
+    content_type = (upload.content_type or "").lower()
+    if content_type not in {"image/png", "image/jpeg", "image/webp"}:
+        raise ValueError("Use imagem PNG, JPG ou WEBP.")
+    data = upload.file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("A imagem deve ter no máximo 2,5 MB.")
+    return f"data:{content_type};base64," + base64.b64encode(data).decode("ascii")
+
+
+@app.post("/aparencia/login")
+async def appearance_login_save(request: Request, title: str = Form(""), subtitle: str = Form(""), button_text: str = Form("Entrar"),
+                                card_position: str = Form("center"), show_brand_mark: str = Form("0"),
+                                remove_logo: str = Form("0"), remove_background: str = Form("0"),
+                                logo: UploadFile | None = File(None), background: UploadFile | None = File(None)):
+    position = card_position if card_position in {"left", "center", "right"} else "center"
+    try:
+        logo_data = _image_to_data_url(logo)
+        background_data = _image_to_data_url(background)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    with SessionLocal() as db:
+        ac = access_context(db, request)
+        row = db.get(LoginBrandingSetting, 1)
+        if not row:
+            row = LoginBrandingSetting(id=1)
+            db.add(row)
+        row.title = (title.strip() or DEFAULT_LOGIN_BRANDING["title"])[:180]
+        row.subtitle = (subtitle.strip() or DEFAULT_LOGIN_BRANDING["subtitle"])[:255]
+        row.button_text = (button_text.strip() or "Entrar")[:80]
+        row.card_position = position
+        row.show_brand_mark = show_brand_mark == "1"
+        if remove_logo == "1": row.logo_data = None
+        elif logo_data: row.logo_data = logo_data
+        if remove_background == "1": row.background_data = None
+        elif background_data: row.background_data = background_data
+        db.flush()
+        add_audit(db, ac, "LOGIN_PERSONALIZADO", "login_branding", 1, f"Título={row.title}; posição={position}")
+        db.commit()
+    return RedirectResponse("/aparencia?saved=login", status_code=303)
 
 
 @app.post("/aparencia/legenda")
@@ -6573,13 +6735,25 @@ def administracao(request: Request):
                 select(UserBranchAccess, Branch).join(Branch, UserBranchAccess.branch_id == Branch.id)
                 .where(UserBranchAccess.user_id == u.id, UserBranchAccess.active.is_(True), Branch.company_id.in_(allowed_company_ids))
             ).all()
+        override_rows = db.scalars(select(UserPermissionOverride).where(UserPermissionOverride.company_id.in_(allowed_company_ids))).all()
+        user_bi_overrides = {}
+        for row in override_rows:
+            by_company = user_bi_overrides.setdefault(row.user_id, {})
+            bucket = by_company.setdefault(row.company_id, {"ALLOW": set(), "DENY": set()})
+            effect = str(row.effect or "DENY").upper()
+            if effect not in bucket: effect = "DENY"
+            bucket[effect].add(row.permission)
         audit = db.execute(select(AuditLog, AppUser).outerjoin(AppUser, AuditLog.user_id == AppUser.id)
                            .where(AuditLog.company_id.in_(allowed_company_ids)).order_by(AuditLog.id.desc()).limit(80)).all()
         effective_access = {}
         for u in users:
             rows = []
             for access_row, company_row, profile_row in user_access.get(u.id, []):
-                perms = {"*"} if u.is_superuser else profile_permissions.get(profile_row.id, set())
+                perms = {"*"} if u.is_superuser else set(profile_permissions.get(profile_row.id, set()))
+                if not u.is_superuser:
+                    ov = user_bi_overrides.get(u.id, {}).get(company_row.id, {"ALLOW": set(), "DENY": set()})
+                    perms.update(ov["ALLOW"])
+                    perms.difference_update(ov["DENY"])
                 rows.append({
                     "company": company_row, "profile": profile_row, "active": access_row.active,
                     "permissions": perms,
@@ -6598,6 +6772,7 @@ def administracao(request: Request):
     return render(request, "administracao.html", companies=companies, branches=branches, profiles=profiles,
                   profile_permissions=profile_permissions, profiles_assignable=assignable_profiles, users=users, user_access=user_access, user_branches=user_branches,
                   permission_catalog=PERMISSION_CATALOG, permission_groups=PERMISSION_GROUPS, permission_descriptions=PERMISSION_DESCRIPTIONS,
+                  bi_fine_permissions=BI_FINE_PERMISSIONS, user_bi_overrides=user_bi_overrides,
                   effective_access=effective_access, audit=audit)
 
 
@@ -6743,6 +6918,48 @@ def admin_usuario_acesso(request: Request, user_id: int, company_id: int = Form(
         add_audit(db, ac, "ACESSO_USUARIO_ATUALIZADO", "user", user_id, f"empresa={company_id}; perfil={profile.name}")
         db.commit()
     return RedirectResponse("/administracao", status_code=303)
+
+
+@app.post("/administracao/usuario/{user_id}/permissoes-bi")
+def admin_usuario_permissoes_bi(request: Request, user_id: int, company_id: int = Form(...),
+                                allow_permissions: list[str] = Form([]), deny_permissions: list[str] = Form([])):
+    valid = {perm for perm, _label, _description in BI_FINE_PERMISSIONS}
+    allow = {p for p in allow_permissions if p in valid}
+    deny = {p for p in deny_permissions if p in valid}
+    allow -= deny  # bloqueio individual sempre prevalece
+    if "bi.prices" in allow and "bi.overview" not in deny:
+        allow.add("bi.overview")
+    with SessionLocal() as db:
+        ac = access_context(db, request)
+        if company_id not in {c.id for c in ac.companies}:
+            return JSONResponse({"error": "empresa não autorizada"}, status_code=403)
+        user = db.get(AppUser, user_id)
+        access = db.scalar(select(UserCompanyAccess).where(
+            UserCompanyAccess.user_id == user_id, UserCompanyAccess.company_id == company_id
+        ).limit(1))
+        if not user or not access:
+            return JSONResponse({"error": "usuário/acesso não encontrado"}, status_code=404)
+        if user.is_superuser:
+            return JSONResponse({"error": "superusuário não aceita restrições individuais"}, status_code=400)
+        if ac.user and ac.user.id == user_id and not ac.user.is_superuser:
+            return JSONResponse({"error": "não é permitido alterar as próprias exceções de BI"}, status_code=400)
+        if not (ac.user and ac.user.is_superuser):
+            # Um administrador delegado não pode liberar algo que ele próprio não enxerga.
+            allow = {p for p in allow if can(ac, p)}
+        existing = db.scalars(select(UserPermissionOverride).where(
+            UserPermissionOverride.user_id == user_id, UserPermissionOverride.company_id == company_id,
+            UserPermissionOverride.permission.in_(valid)
+        )).all()
+        for row in existing:
+            db.delete(row)
+        for permission in sorted(allow):
+            db.add(UserPermissionOverride(user_id=user_id, company_id=company_id, permission=permission, effect="ALLOW"))
+        for permission in sorted(deny):
+            db.add(UserPermissionOverride(user_id=user_id, company_id=company_id, permission=permission, effect="DENY"))
+        add_audit(db, ac, "EXCECOES_BI_USUARIO", "user", user_id,
+                  f"empresa={company_id}; liberar={','.join(sorted(allow)) or '-'}; bloquear={','.join(sorted(deny)) or '-'}")
+        db.commit()
+    return RedirectResponse("/administracao#usuarios", status_code=303)
 
 
 @app.post("/administracao/usuario/{user_id}/toggle")

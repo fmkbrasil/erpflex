@@ -2,21 +2,31 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Entrar · {{ app_name }}</title>
-  <link rel="stylesheet" href="/static/style.css?v=36">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#111b2b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="BI ERPFLEX">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/icons/app-icon-192.png">
+  <title>Entrar · {{ login_branding.title or app_name }}</title>
+  <link rel="stylesheet" href="/static/style.css?v=40">
   <style>:root{--bg:{{ ui_theme.background_color }};--panel:{{ ui_theme.panel_color }};--ink:{{ ui_theme.text_color }};--blue:{{ ui_theme.primary_color }};--nav:{{ ui_theme.nav_color }};--secondary:{{ ui_theme.secondary_color }};--secondary-text:{{ ui_theme.secondary_text_color }};--green:{{ ui_theme.success_color }};--amber:{{ ui_theme.warning_color }};--red:{{ ui_theme.danger_color }};--btn-text:{{ ui_theme.button_text_color }}}</style>
+  <style>
+    .login-custom-logo{display:block;max-width:220px;max-height:82px;object-fit:contain;object-position:left center;margin:0 0 14px}.login-body.login-position-left{justify-content:flex-start;padding-left:7vw}.login-body.login-position-right{justify-content:flex-end;padding-right:7vw}.login-body.login-position-center{justify-content:center}@media(max-width:700px){.login-body.login-position-left,.login-body.login-position-right,.login-body.login-position-center{justify-content:center;padding-left:18px;padding-right:18px}.login-custom-logo{max-width:190px;max-height:68px}}
+  </style>
 </head>
-<body class="login-body">
+<body class="login-body login-position-{{ login_branding.card_position or 'center' }}{% if native_app %} native-app{% endif %}"{% if login_branding.background_data %} style="background-image:linear-gradient(rgba(244,247,251,.42),rgba(244,247,251,.42)),url('{{ login_branding.background_data }}');background-size:cover;background-position:center;background-attachment:fixed"{% endif %}>
   <form method="post" class="login-card commercial-login-card">
-    <div class="login-brand-mark">◆</div>
-    <h1>{{ app_name }}</h1>
-    <p>Núcleo central · acesso por usuário e perfil</p>
+    {% if login_branding.logo_data %}<img class="login-custom-logo" src="{{ login_branding.logo_data }}" alt="{{ login_branding.title }}">{% elif login_branding.show_brand_mark %}<div class="login-brand-mark">◆</div>{% endif %}
+    <h1>{{ login_branding.title or app_name }}</h1>
+    <p>{{ login_branding.subtitle }}</p>
     {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
     <label>Usuário<input name="user" autocomplete="username" required placeholder="Digite seu usuário"></label>
     <label>Senha<input type="password" name="password" autocomplete="current-password" required placeholder="Digite sua senha"></label>
     <input type="hidden" name="mobile_hint" id="mobile-hint" value="0">
-    <button class="btn primary" type="submit">Entrar</button>
+    <button class="btn primary" type="submit">{{ login_branding.button_text or 'Entrar' }}</button>
   </form>
   <script>
     (function(){
@@ -32,6 +42,7 @@
     })();
   </script>
   <script>window.UI_LABEL_OVERRIDES={{ ui_label_overrides|tojson }};window.UI_CAN_CUSTOMIZE=false;</script>
-  <script src="/static/ui.js?v=36"></script>
+  <script>if ('serviceWorker' in navigator && location.protocol === 'https:') { window.addEventListener('load', function(){ navigator.serviceWorker.register('/sw.js').catch(function(){}); }); }</script>
+  <script src="/static/ui.js?v=37"></script>
 </body>
 </html>

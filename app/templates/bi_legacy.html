@@ -3,15 +3,16 @@
 {% block content %}
 {% set bi_icons = {'visao-geral':'▦','faturamento':'↗','contas-receber':'↓','contas-pagar':'↑','fluxo-caixa':'⇄','dre':'Σ','vendedores':'♙','clientes':'◎','produtos':'▣','compras':'◇','estoque-logistica':'⌂','alertas':'!'} %}
 {% set bi_tones = {'visao-geral':'blue','faturamento':'indigo','contas-receber':'emerald','contas-pagar':'rose','fluxo-caixa':'cyan','dre':'violet','vendedores':'teal','clientes':'blue','produtos':'amber','compras':'orange','estoque-logistica':'slate','alertas':'rose'} %}
+{% set bi_section_access = {'visao-geral':'overview','faturamento':'sales','contas-receber':'receivables','contas-pagar':'payables','fluxo-caixa':'cashflow','dre':'dre','vendedores':'commercial','clientes':'commercial','produtos':'commercial','compras':'purchases','estoque-logistica':'logistics','alertas':'alerts'} %}
 <div class="bi-layout-shell">
   <aside class="bi-desktop-sidebar" aria-label="Áreas do BI">
     <div class="bi-sidebar-title">ÁREA DO BI</div>
     <nav class="bi-sidebar-nav">
-      {% for key,label in sections.items() %}
+      {% for key,label in sections.items() %}{% if bi_access[bi_section_access[key]] %}
       <a href="/bi/analise/{{ key }}?period={{ period }}&date_from={{ data.meta.start.isoformat() }}&date_to={{ data.meta.end.isoformat() }}" class="bi-sidebar-link tone-{{ bi_tones.get(key,'blue') }} {% if section==key %}active{% endif %}">
         <span class="bi-sidebar-icon">{{ bi_icons.get(key,'▦') }}</span><span>{{ label }}</span>
       </a>
-      {% endfor %}
+      {% endif %}{% endfor %}
     </nav>
   </aside>
   <div class="bi-layout-main">
@@ -31,11 +32,11 @@
     <span class="bi-module-change">Trocar <i>⌄</i></span>
   </summary>
   <div class="bi-mobile-module-grid" aria-label="Áreas do BI">
-    {% for key,label in sections.items() %}
+    {% for key,label in sections.items() %}{% if bi_access[bi_section_access[key]] %}
     <a href="/bi/analise/{{ key }}?period={{ period }}&date_from={{ data.meta.start.isoformat() }}&date_to={{ data.meta.end.isoformat() }}" class="bi-module-tile tone-{{ bi_tones.get(key,'blue') }} {% if section==key %}active{% endif %}">
       <span class="bi-module-icon">{{ bi_icons.get(key,'▦') }}</span><span><b>{{ label }}</b><small>{% if key=='visao-geral' %}Indicadores principais{% elif key=='faturamento' %}Vendas e NF-e{% elif key=='contas-receber' %}Recebimentos e aging{% elif key=='contas-pagar' %}Pagamentos e previsão{% elif key=='fluxo-caixa' %}Entradas e saídas{% elif key=='dre' %}Resultado gerencial{% elif key=='vendedores' %}Equipe comercial{% elif key=='clientes' %}Clientes e compras{% elif key=='produtos' %}Produtos e categorias{% elif key=='compras' %}Compras e fornecedores{% elif key=='estoque-logistica' %}Entregas e operação{% else %}Alertas e oportunidades{% endif %}</small></span>
     </a>
-    {% endfor %}
+    {% endif %}{% endfor %}
   </div>
 </details>
 

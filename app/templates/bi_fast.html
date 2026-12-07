@@ -33,25 +33,25 @@
   </header>
 
   <div class="bi-fast-executive-grid">
-    <button class="bi-fast-kpi tone-green" type="button" data-detail="ar">
+    {% if bi_access.receivables %}<button class="bi-fast-kpi tone-green" type="button" data-detail="ar">
       <span class="bi-fast-kpi-icon">↓</span><span><small>A RECEBER · POSIÇÃO ATUAL</small><strong data-money="{{ data.cards.ar.open }}"></strong><em>Vencido <b data-money="{{ data.cards.ar.overdue }}"></b> · {{ '%.1f'|format(data.cards.ar.overdue_pct) }}%</em></span><i>›</i>
-    </button>
-    <button class="bi-fast-kpi tone-red" type="button" data-detail="ap">
+    </button>{% endif %}
+    {% if bi_access.payables %}<button class="bi-fast-kpi tone-red" type="button" data-detail="ap">
       <span class="bi-fast-kpi-icon">↑</span><span><small>A PAGAR · POSIÇÃO ATUAL</small><strong data-money="{{ data.cards.ap.open }}"></strong><em>Vencido <b data-money="{{ data.cards.ap.overdue }}"></b> · {{ '%.1f'|format(data.cards.ap.overdue_pct) }}%</em></span><i>›</i>
-    </button>
-    <button class="bi-fast-kpi tone-blue" type="button" data-detail="sales">
+    </button>{% endif %}
+    {% if bi_access.sales %}<button class="bi-fast-kpi tone-blue" type="button" data-detail="sales">
       <span class="bi-fast-kpi-icon">↗</span><span><small>FATURAMENTO · PERÍODO</small><strong data-money="{{ data.cards.sales.value }}"></strong><em><span data-ui-data>{{ data.cards.sales.count }}</span> <span data-ui-label>NF-e</span>{% if data.cards.sales.variation is not none %} <span data-ui-label>·</span> <span data-ui-data>{{ '+' if data.cards.sales.variation >= 0 else '' }}{{ '%.1f'|format(data.cards.sales.variation) }}%</span> <span data-ui-label>vs. período anterior</span>{% endif %}</em></span><i>›</i>
-    </button>
-    <button class="bi-fast-kpi tone-teal" type="button" data-detail="commercial">
+    </button>{% endif %}
+    {% if bi_access.commercial %}<button class="bi-fast-kpi tone-teal" type="button" data-detail="commercial">
       <span class="bi-fast-kpi-icon">◎</span><span><small>COMERCIAL · PERÍODO</small><strong><span data-ui-data>{{ data.cards.sales.count }}</span> <span data-ui-label>NF-e</span></strong><em data-ui-label>Indicadores comerciais diretos · toque para detalhar</em></span><i>›</i>
-    </button>
-    <button class="bi-fast-kpi tone-violet" type="button" data-detail="cash-period">
+    </button>{% endif %}
+    {% if bi_access.cashflow %}<button class="bi-fast-kpi tone-violet" type="button" data-detail="cash-period">
       <span class="bi-fast-kpi-icon">⇄</span><span><small>FLUXO LÍQUIDO · PERÍODO</small><strong data-money="{{ data.cards.cash.net }}"></strong><em>Entradas <b data-money="{{ data.cards.cash.received }}"></b> · Saídas <b data-money="{{ data.cards.cash.paid }}"></b></em></span><i>›</i>
-    </button>
+    </button>{% endif %}
   </div>
 
   <div class="bi-fast-chart-grid">
-    <article class="bi-fast-panel">
+    {% if bi_access.receivables and bi_access.payables %}<article class="bi-fast-panel">
       <div class="bi-fast-panel-head"><div><span>CARTEIRA</span><h2>Contas a Receber × Contas a Pagar</h2></div><small>Posição atual por vencimento</small></div>
       <div class="bi-fast-bars" role="img" aria-label="Comparação da carteira por faixa de vencimento">
         {% set maxv = namespace(v=1) %}{% for r in data.open_buckets %}{% if r.receber > maxv.v %}{% set maxv.v=r.receber %}{% endif %}{% if r.pagar > maxv.v %}{% set maxv.v=r.pagar %}{% endif %}{% endfor %}
@@ -64,40 +64,40 @@
         {% endfor %}
       </div>
       <div class="bi-fast-legend"><span><i class="receive"></i> A receber</span><span><i class="pay"></i> A pagar</span></div>
-    </article>
+    </article>{% endif %}
 
-    <article class="bi-fast-panel">
+    {% if bi_access.sales %}<article class="bi-fast-panel">
       <div class="bi-fast-panel-head"><div><span>FATURAMENTO</span><h2>Evolução dos últimos 6 meses</h2></div><small>CFOPs excluídos não entram</small></div>
       <div class="bi-fast-trend" data-values='{{ data.sales_trend|tojson }}'>
         <svg viewBox="0 0 620 220" preserveAspectRatio="none" aria-label="Evolução do faturamento"><g class="grid"></g><polyline points="" class="line"></polyline><g class="points"></g></svg>
         <div class="labels">{% for r in data.sales_trend %}<span>{{ r.label }}</span>{% endfor %}</div>
       </div>
-    </article>
+    </article>{% endif %}
   </div>
 
-  <section class="bi-fast-commercial-panel">
+  {% if bi_access.commercial or bi_access.prices %}<section class="bi-fast-commercial-panel">
     <div class="bi-fast-panel-head"><div><span>COMERCIAL</span><h2>Análises comerciais</h2></div><small>Carregadas somente quando abertas</small></div>
     <div class="bi-fast-commercial-grid">
-      <button type="button" class="bi-fast-commercial-card" data-detail="commercial-seller">
+      {% if bi_access.commercial %}<button type="button" class="bi-fast-commercial-card" data-detail="commercial-seller">
         <small>Vendedores</small><strong>Faturamento por vendedor</strong><em>Ranking e NF-e do período</em><b>Ver análise ›</b>
-      </button>
-      <button type="button" class="bi-fast-commercial-card" data-detail="commercial-category">
+      </button>{% endif %}
+      {% if bi_access.commercial %}<button type="button" class="bi-fast-commercial-card" data-detail="commercial-category">
         <small>Produtos</small><strong>Faturamento por categoria</strong><em>Categorias, produtos e NF-e relacionadas</em><b>Ver análise ›</b>
-      </button>
-      <button type="button" class="bi-fast-commercial-card" data-detail="commercial-subcategory">
+      </button>{% endif %}
+      {% if bi_access.commercial %}<button type="button" class="bi-fast-commercial-card" data-detail="commercial-subcategory">
         <small>Produtos</small><strong>Faturamento por subcategoria</strong><em>Subcategorias, produtos e NF-e relacionadas</em><b>Ver análise ›</b>
-      </button>
-      <button type="button" class="bi-fast-commercial-card" data-detail="commercial-price-table">
+      </button>{% endif %}
+      {% if bi_access.prices %}<button type="button" class="bi-fast-commercial-card" data-detail="commercial-price-table">
         <small>Preços</small><strong>Consultar preço por tabela</strong><em>Pesquise produto, código ou EAN</em><b>Consultar ›</b>
       </button>
       <button type="button" class="bi-fast-commercial-card" data-detail="sales-price-audit">
         <small>Faturamento</small><strong>Auditoria de preço de venda</strong><em>Divergências por NF-e, vendedor e produto</em><b>Auditar ›</b>
-      </button>
+      </button>{% endif %}
     </div>
-  </section>
+  </section>{% endif %}
 
   <div class="bi-fast-finance-grid">
-    <article class="bi-fast-summary tone-green">
+    {% if bi_access.receivables %}<article class="bi-fast-summary tone-green">
       <button type="button" class="bi-fast-summary-title" data-detail="ar"><span>↓</span><b>Contas a Receber</b><i>›</i></button>
       <div class="bi-fast-summary-metrics">
         <button type="button" data-detail="ar-overdue"><small>Vencido</small><strong data-money="{{ data.cards.ar.overdue }}"></strong></button>
@@ -105,8 +105,8 @@
         <button type="button" data-detail="ar-open"><small>Total em aberto</small><strong data-money="{{ data.cards.ar.open }}"></strong></button>
         <button type="button" data-detail="ar-received"><small>Recebido no período</small><strong data-money="{{ data.cards.cash.received }}"></strong></button>
       </div>
-    </article>
-    <article class="bi-fast-summary tone-red">
+    </article>{% endif %}
+    {% if bi_access.payables %}<article class="bi-fast-summary tone-red">
       <button type="button" class="bi-fast-summary-title" data-detail="ap"><span>↑</span><b>Contas a Pagar</b><i>›</i></button>
       <div class="bi-fast-summary-metrics">
         <button type="button" data-detail="ap-overdue"><small>Vencido</small><strong data-money="{{ data.cards.ap.overdue }}"></strong></button>
@@ -114,30 +114,31 @@
         <button type="button" data-detail="ap-open"><small>Total em aberto</small><strong data-money="{{ data.cards.ap.open }}"></strong></button>
         <button type="button" data-detail="ap-paid"><small>Pago no período</small><strong data-money="{{ data.cards.cash.paid }}"></strong></button>
       </div>
-    </article>
+    </article>{% endif %}
   </div>
 
   <div class="bi-fast-bottom-grid">
-    <article class="bi-fast-panel bi-fast-ranking">
+    {% if bi_access.receivables %}<article class="bi-fast-panel bi-fast-ranking">
       <button type="button" class="bi-fast-panel-title-button" data-detail="top-clients"><span>👥</span><b>Maiores clientes em aberto</b><i>›</i></button>
       <ol>{% for r in data.top_clients %}<li><span>{{ r.name }}{% if r.subtitle %}<small>{{ r.subtitle }}</small>{% endif %}</span><b data-money="{{ r.value }}"></b></li>{% else %}<li class="empty">Sem valores em aberto.</li>{% endfor %}</ol>
-    </article>
-    <article class="bi-fast-panel bi-fast-ranking">
+    </article>{% endif %}
+    {% if bi_access.payables %}<article class="bi-fast-panel bi-fast-ranking">
       <button type="button" class="bi-fast-panel-title-button" data-detail="top-suppliers"><span>▣</span><b>Maiores fornecedores em aberto</b><i>›</i></button>
       <ol>{% for r in data.top_suppliers %}<li><span>{{ r.name }}{% if r.subtitle %}<small>{{ r.subtitle }}</small>{% endif %}</span><b data-money="{{ r.value }}"></b></li>{% else %}<li class="empty">Sem valores em aberto.</li>{% endfor %}</ol>
-    </article>
-    <article class="bi-fast-panel bi-fast-agenda">
+    </article>{% endif %}
+    {% if bi_access.cashflow %}<article class="bi-fast-panel bi-fast-agenda">
       <button type="button" class="bi-fast-panel-title-button" data-detail="agenda-7"><span>▦</span><b>Agenda financeira · 7 dias</b><i>›</i></button>
       <div class="bi-fast-agenda-list">{% for r in data.agenda[:6] %}<div><time>{{ r.due[8:10] }}/{{ r.due[5:7] }}</time><span>{{ r.partner }}</span><em class="{{ 'receive' if r.kind=='RECEBER' else 'pay' }}">{{ 'Receber' if r.kind=='RECEBER' else 'Pagar' }}</em><b data-money="{{ r.value }}"></b></div>{% else %}<p>Sem vencimentos nos próximos 7 dias.</p>{% endfor %}</div>
-    </article>
+    </article>{% endif %}
   </div>
 
   <details class="bi-fast-advanced">
     <summary><span><b>Análises avançadas</b><small>DRE, Comercial, Produtos, Compras e Logística — carregadas somente quando abertas.</small></span><i>⌄</i></summary>
     <div class="bi-fast-advanced-grid">
-      {% for key,label in [('faturamento','Faturamento detalhado'),('vendedores','Comercial — Vendedores'),('clientes','Comercial — Clientes'),('produtos','Produtos e Rentabilidade'),('compras','Compras e Fornecedores'),('estoque-logistica','Estoque e Logística'),('dre','DRE Gerencial'),('alertas','Alertas e Oportunidades')] %}
+      {% set advanced_items = [('faturamento','Faturamento detalhado','sales'),('vendedores','Comercial — Vendedores','commercial'),('clientes','Comercial — Clientes','commercial'),('produtos','Produtos e Rentabilidade','commercial'),('compras','Compras e Fornecedores','purchases'),('estoque-logistica','Estoque e Logística','logistics'),('dre','DRE Gerencial','dre'),('alertas','Alertas e Oportunidades','alerts')] %}
+      {% for key,label,access_key in advanced_items %}{% if bi_access[access_key] %}
       <a href="/bi/analise/{{ key }}?period={{ period }}&date_from={{ data.meta.start.isoformat() }}&date_to={{ data.meta.end.isoformat() }}"><b>{{ label }}</b><span>›</span></a>
-      {% endfor %}
+      {% endif %}{% endfor %}
     </div>
   </details>
 </section>

@@ -2,7 +2,14 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111b2b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="BI ERPFLEX">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/icons/app-icon-192.png">
   {% if request.url.path == '/' and request.query_params.get('desktop') != '1' %}
   <script>
     (function(){
@@ -12,7 +19,7 @@
   </script>
   {% endif %}
   <title>{% block title %}{{ app_name }}{% endblock %}</title>
-  <link rel="stylesheet" href="/static/style.css?v=39">
+  <link rel="stylesheet" href="/static/style.css?v=40">
   <style>
     :root{
       --bg:{{ ui_theme.background_color }};--panel:{{ ui_theme.panel_color }};--ink:{{ ui_theme.text_color }};
@@ -22,7 +29,7 @@
     .btn{background:var(--secondary);color:var(--secondary-text)}.btn.primary{background:var(--blue);border-color:var(--blue);color:var(--btn-text)!important}.topbar{background:var(--nav)!important}body{background:var(--bg)!important;color:var(--ink)!important}.panel,.metric,.info-card,.bi-card,.bi-kpi{background:var(--panel)!important}
   </style>
 </head>
-<body class="{% if request.url.path == '/mobile' %}page-mobile-home {% endif %}{% if request.url.path.startswith('/bi') or request.url.path.startswith('/dashboard-gerencial') %}page-bi{% endif %}">
+<body class="{% if native_app %}native-app {% endif %}{% if request.url.path == '/mobile' %}page-mobile-home {% endif %}{% if request.url.path.startswith('/bi') or request.url.path.startswith('/dashboard-gerencial') %}page-bi{% endif %}">
 {% set logistics_active = request.url.path.startswith('/logistica') or request.url.path.startswith('/roteirizar') or request.url.path.startswith('/roteiros') or request.url.path.startswith('/painel-entregas') or request.url.path.startswith('/baixa-entregas') or request.url.path.startswith('/painel-gerencial') or request.url.path.startswith('/relatorios-gerenciais') or request.url.path.startswith('/ocorrencias') or request.url.path.startswith('/responsaveis') or request.url.path.startswith('/regras-entrega') or request.url.path.startswith('/parametros-logistica') or request.url.path.startswith('/custos-roteiro') or request.url.path.startswith('/importar-logistica') or request.url.path.startswith('/frota') or request.url.path.startswith('/motorista') or request.url.path.startswith('/rodizio-logistica') or request.url.path.startswith('/ponto-partida-logistica') or request.url.path.startswith('/otimizacao-rota') or request.url.path.startswith('/producao-paes') or request.url.path.startswith('/entregas/') %}
 {% set can_logistics_core = can_perm('logistica.view') or can_perm('roteirizar.view') or can_perm('roteiros.view') or can_perm('painel_entregas.view') or can_perm('baixa.manage') or can_perm('painel_gerencial.view') or can_perm('relatorios.view') or can_perm('ocorrencias.view') or can_perm('responsaveis.view') or can_perm('frota.view') or can_perm('importar.manage') %}
 {% set can_logistics = can_logistics_core or can_perm('motorista.portal') %}
@@ -33,7 +40,7 @@
   </a>
   <nav class="desktop-main-nav" aria-label="Menu principal">
     {% if can_perm('dashboard.view') %}<a href="/" class="{% if request.url.path=='/' %}active{% endif %}"><span class="nav-icon">⌂</span>Início</a>{% endif %}
-    {% if can_perm('bi.view') %}<a href="/bi/visao-geral" class="{% if request.url.path.startswith('/bi') or request.url.path.startswith('/dashboard-gerencial') %}active{% endif %}"><span class="nav-icon">▦</span>BI Gerencial</a>{% endif %}
+    {% if bi_available %}<a href="{{ bi_home_url }}" class="{% if request.url.path.startswith('/bi') or request.url.path.startswith('/dashboard-gerencial') %}active{% endif %}"><span class="nav-icon">▦</span>BI Gerencial</a>{% endif %}
     {% if can_perm('faturamento.view') %}<a href="/faturamento" class="{% if '/faturamento' in request.url.path %}active{% endif %}"><span class="nav-icon">↗</span>Faturamento</a>{% endif %}
     {% if can_perm('financeiro.view') %}<a href="/financeiro" class="{% if '/financeiro' in request.url.path %}active{% endif %}"><span class="nav-icon">$</span>Financeiro</a>{% endif %}
     {% if can_perm('compras.view') %}<a href="/compras" class="{% if '/compras' in request.url.path %}active{% endif %}"><span class="nav-icon">▣</span>Compras</a>{% endif %}
@@ -58,7 +65,7 @@
     <summary aria-label="Abrir menu">☰ <span>Menu</span></summary>
     <div class="mobile-app-menu-panel">
       {% if can_perm('dashboard.view') %}<a href="/mobile">Início</a>{% endif %}
-      {% if can_perm('bi.view') %}<a href="/bi/visao-geral">BI Gerencial</a>{% endif %}
+      {% if bi_available %}<a href="{{ bi_home_url }}">BI Gerencial</a>{% endif %}
       {% if can_perm('faturamento.view') %}<a href="/faturamento">Faturamento</a>{% endif %}
       {% if can_perm('financeiro.view') %}<a href="/financeiro">Financeiro</a>{% endif %}
       {% if can_perm('compras.view') %}<a href="/compras">Compras / NF-e</a>{% endif %}
@@ -75,7 +82,7 @@
 </header>
 <nav class="mobile-bottom-nav" aria-label="Navegação rápida no celular">
   {% if can_perm('dashboard.view') %}<a href="/mobile" class="{% if request.url.path == '/mobile' %}active{% endif %}"><b>⌂</b><span>Início</span></a>{% endif %}
-  {% if can_perm('bi.view') %}<a href="/bi/visao-geral" class="{% if request.url.path.startswith('/bi') %}active{% endif %}"><b>▦</b><span>BI</span></a>{% endif %}
+  {% if bi_available %}<a href="{{ bi_home_url }}" class="{% if request.url.path.startswith('/bi') %}active{% endif %}"><b>▦</b><span>BI</span></a>{% endif %}
   {% if can_perm('faturamento.view') %}<a href="/faturamento" class="{% if request.url.path.startswith('/faturamento') %}active{% endif %}"><b>↗</b><span>Faturamento</span></a>{% endif %}
   {% if can_perm('financeiro.view') %}<a href="/financeiro" class="{% if request.url.path.startswith('/financeiro') %}active{% endif %}"><b>$</b><span>Financeiro</span></a>{% endif %}
   {% if can_perm('motorista.portal') and not can_perm('logistica.view') %}<a href="/motorista" class="{% if request.url.path.startswith('/motorista') %}active{% endif %}"><b>🚚</b><span>Entregas</span></a>{% elif can_logistics %}<a href="/logistica/inicio" class="{% if logistics_active %}active{% endif %}"><b>◇</b><span>Logística</span></a>{% endif %}
@@ -128,6 +135,11 @@
 </main>
 {% if can_perm('ui.customize') %}<button type="button" class="label-editor-toggle" id="label-editor-toggle" title="Ative para editar textos e ocultar/exibir botões da interface">✎ Editar interface</button>{% endif %}
 <script>window.UI_LABEL_OVERRIDES={{ ui_label_overrides|tojson }};window.UI_HIDDEN_CONTROLS={{ ui_hidden_controls|tojson }};window.UI_CAN_CUSTOMIZE={{ 'true' if can_perm('ui.customize') else 'false' }};</script>
+<script>
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', function(){ navigator.serviceWorker.register('/sw.js').catch(function(){}); });
+}
+</script>
 <script src="/static/ui.js?v=37"></script>
 {% block scripts %}{% endblock %}
 </body>

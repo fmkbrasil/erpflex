@@ -9,7 +9,7 @@ from fastapi import Request
 
 from .db import (
     AccessProfile, AppUser, AuditLog, Branch, Company, ProfilePermission,
-    UserBranchAccess, UserCompanyAccess,
+    UserBranchAccess, UserCompanyAccess, UserPermissionOverride,
 )
 
 
@@ -20,6 +20,7 @@ class AccessContext:
     branch: Branch | None
     profile: AccessProfile | None
     permissions: set[str]
+    denied_permissions: set[str]
     companies: list[Company]
     branches: list[Branch]
 
@@ -72,6 +73,24 @@ def access_context(db, request: Request) -> AccessContext:
         perms = {"*"} if user.is_superuser else set(
             db.scalars(select(ProfilePermission.permission).where(ProfilePermission.profile_id == profile.id)).all()
         ) if profile else set()
+        denied: set[str] = set()
+        if not user.is_superuser:
+            overrides = db.scalars(select(UserPermissionOverride).where(
+                UserPermissionOverride.user_id == user.id, UserPermissionOverride.company_id == selected
+            )).all()
+            for override in overrides:
+                permission = str(override.permission or "").strip()
+                effect = str(override.effect or "DENY").upper()
+                if not permission:
+                    continue
+                if effect == "ALLOW":
+                    perms.add(permission)
+                    denied.discard(permission)
+                    if permission.startswith("bi."):
+                        perms.add("bi.view")
+                else:
+                    denied.add(permission)
+                    perms.discard(permission)
         all_branches = db.scalars(select(Branch).where(Branch.company_id == selected, Branch.active.is_(True)).order_by(Branch.name)).all()
         if user.is_superuser:
             branches = list(all_branches)
@@ -89,16 +108,18 @@ def access_context(db, request: Request) -> AccessContext:
                 selected_branch = branches[0].id
                 request.session["branch_id"] = selected_branch
             branch = next(b for b in branches if b.id == selected_branch)
-        return AccessContext(user, company, branch, profile, perms, list(companies), list(branches))
+        return AccessContext(user, company, branch, profile, perms, denied, list(companies), list(branches))
 
     company = db.scalar(select(Company).where(Company.active.is_(True)).order_by(Company.id).limit(1))
     if not company:
         raise RuntimeError("Nenhuma empresa ativa configurada.")
     branch = db.scalar(select(Branch).where(Branch.company_id == company.id, Branch.active.is_(True)).order_by(Branch.id).limit(1))
-    return AccessContext(None, company, branch, None, {"*"}, [company], [branch] if branch else [])
+    return AccessContext(None, company, branch, None, {"*"}, set(), [company], [branch] if branch else [])
 
 
 def can(ctx: AccessContext, permission: str) -> bool:
+    if permission in ctx.denied_permissions:
+        return False
     return "*" in ctx.permissions or permission in ctx.permissions
 
 
@@ -131,6 +152,17 @@ def first_allowed_path(ctx: AccessContext, mobile: bool = False) -> str:
     if mobile and can(ctx, "dashboard.view"):
         return "/mobile"
     for permission, path in ACCESS_LANDING_ROUTES:
+        if permission == "bi.view" and can(ctx, permission):
+            for bi_permission, bi_path in [
+                ("bi.overview", "/bi/visao-geral"), ("bi.sales", "/bi/faturamento"),
+                ("bi.receivables", "/bi/contas-receber"), ("bi.payables", "/bi/contas-pagar"),
+                ("bi.cashflow", "/bi/fluxo-caixa"), ("bi.dre", "/bi/dre"),
+                ("bi.commercial", "/bi/vendedores"), ("bi.purchases", "/bi/compras"),
+                ("bi.logistics", "/bi/estoque-logistica"), ("bi.alerts", "/bi/alertas"),
+            ]:
+                if can(ctx, bi_permission):
+                    return bi_path
+            continue
         if can(ctx, permission):
             return path
     return "/minha-conta?sem_acesso=1"
