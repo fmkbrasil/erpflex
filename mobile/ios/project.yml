@@ -1,0 +1,19 @@
+name: BIERPFLEX
+options:
+  bundleIdPrefix: com.lebanonmarketcenter
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: 15.0
+targets:
+  BIERPFLEX:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - BIERPFLEX
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lebanonmarketcenter.bierpflex
+        INFOPLIST_FILE: BIERPFLEX/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"

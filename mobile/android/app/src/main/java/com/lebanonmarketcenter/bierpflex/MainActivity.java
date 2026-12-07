@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setUserAgentString(s.getUserAgentString() + " BI-ERPFLEX-App/1.3.92 Android");
+        s.setUserAgentString(s.getUserAgentString() + " BI-ERPFLEX-App/1.3.93 Android");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 

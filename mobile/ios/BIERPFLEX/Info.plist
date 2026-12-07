@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDisplayName</key><string>BI ERPFLEX</string>
+<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.3.93</string>
+<key>CFBundleVersion</key><string>1392</string>
+<key>UILaunchScreen</key><dict><key>UIColorName</key><string></string></dict>
+<key>NSCameraUsageDescription</key><string>Usado para anexar fotos de documentos, ocorrências e entregas.</string>
+<key>NSPhotoLibraryUsageDescription</key><string>Usado para selecionar fotos e arquivos para a plataforma.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>Usado somente quando o motorista escolhe compartilhar a localização ou navegar até uma entrega.</string>
+<key>LSApplicationQueriesSchemes</key><array><string>waze</string><string>comgooglemaps</string></array>
+<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+</dict></plist>
